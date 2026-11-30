@@ -50,6 +50,15 @@ Render → `commerce-sync` → **Trigger Run**。
 ### 6. 打开网页
 Render → `commerce-dashboard` → 页面上方的 `https://commerce-dashboard-xxxx.onrender.com`。
 
+## Orderdesk 排产表也读这份数据
+
+Orderdesk（regent-orderdesk）每天从 `/commerce/index` 导入订单，替代原来的 CRM 邮件报告。为此 index 每行末尾多了两个字段（`meta.indexFields` 里的 `drawn`、`expected`）：
+
+- `drawn`：这台车各订单里最早的 `firstFactoryDrawDate`（工厂首次出图时间）。
+- `expected`：当前销售单的要求交付日期（没有则为空）。
+
+新字段只会加在末尾，网页按字段名读取，不受影响。**部署这一版后的第一次运行会把全部车辆重写一遍**（约 100 MB，时间比平时长），配置不会重新下载；之后恢复为只写变化。
+
 ## 注意
 
 - **只保留一个同步来源**。如果 planning 电脑上也设了计划任务，Render 跑起来以后就把它停掉，避免两边同时写 Firebase。

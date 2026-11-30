@@ -73,7 +73,7 @@ DEFAULT_CONFIG = {
 }
 LIST_FIELDS = ("code,guid,status,placed,total(value,currencyIso),updatedTime,erpSONumber,dealerCode,dealerName,"
                "docType,orderType,quoteReference,customer,goodsReceiverName,goodsReceiverAddress,payerName,"
-               "expectedDeliveryDate,description,carFrameNumber,floorPlan,specSheet")
+               "expectedDeliveryDate,description,carFrameNumber,floorPlan,specSheet,firstFactoryDrawDate")
 TZ = dt.timezone(dt.timedelta(hours=10))  # display only; Firebase stores ISO UTC strings
 STATE_ABBR = {"queensland": "QLD", "victoria": "VIC", "western australia": "WA", "new south wales": "NSW",
               "south australia": "SA", "tasmania": "TAS", "australian capital territory": "ACT",
@@ -269,7 +269,13 @@ def build_vehicles(orders):
         model = next((m for m in (model_from({"floorPlan": x["floorPlan"], "specSheet": x["specSheet"]})
                                   for x in reversed(ords)) if m), None)
         first_so = sos[0] if sos else None
+        # Orderdesk (排产表) reads these two instead of the CRM e-mail report: the first time the factory drew the plans
+        # ("plans sent"), and the requested delivery date of the current order. Kept at vehicle level only, so the
+        # per-order fingerprint (which decides whether the configuration is fetched again) does not change.
+        drawn = min((o.get("firstFactoryDrawDate") for _, o in v if o.get("firstFactoryDrawDate")), default=None)
+        expected = next((x["expected"] for x in (main_so, main_po) if x and x["expected"]), None)
         vehicles[key] = {
+            "drawn": drawn, "expected": expected,
             "key": key, "chassis": chassis,
             "so": main_so["code"] if main_so else None, "po": main_po["code"] if main_po else None,
             "soStatus": main_so["status"] if main_so else None, "poStatus": main_po["status"] if main_po else None,
@@ -338,12 +344,13 @@ def index_row(v, has_cfg, product_code):
             v["dealer"], v["dealerCode"], v["state"], v["customer"], v["acct"], v["erp"], v["docType"],
             v["model"], product_code, v["firstPlaced"], v["firstDealer"], v["placed"], v["updated"],
             v["soTotal"], v["poTotal"], 1 if v["realloc"] else 0, 1 if has_cfg else 0, len(v["orders"]),
-            1 if v["floorPlan"] else 0, 1 if v["specSheet"] else 0]
+            1 if v["floorPlan"] else 0, 1 if v["specSheet"] else 0, v.get("drawn"), v.get("expected")]
 
 
+# New fields are only ever appended: the web page and Orderdesk read the row by these names (meta.indexFields).
 INDEX_FIELDS = ["chassis", "so", "po", "soStatus", "poStatus", "active", "dealer", "dealerCode", "state", "customer",
                 "acct", "erp", "docType", "model", "productCode", "firstPlaced", "firstDealer", "placed", "updated",
-                "soTotal", "poTotal", "realloc", "hasConfig", "nOrders", "hasFloorPlan", "hasSpecSheet"]
+                "soTotal", "poTotal", "realloc", "hasConfig", "nOrders", "hasFloorPlan", "hasSpecSheet", "drawn", "expected"]
 
 
 def fingerprint(obj):
