@@ -293,7 +293,7 @@ function url(path, query) {
 const cache = {};
 async function get(path, query) {
   const k = path + "|" + (query || "");
-  if (!cache[k]) cache[k] = fetch(url(path, query)).then(r => {
+  if (!cache[k]) cache[k] = fetch(url(path, query), {cache: "no-store"}).then(r => {
     if (!r.ok) throw new Error(`${r.status} ${r.statusText} — ${path}`);
     return r.json();
   }).catch(e => { delete cache[k]; throw e; });
@@ -318,13 +318,32 @@ async function boot() {
       ${L("如果 Firebase 还没有数据，运行一次同步（Render 的 commerce-sync → Trigger Run）；如果返回 401/403，是 Firebase 数据库规则不允许读取。")}`);
     return;
   }
+  await loadLast();
   fillFilters(); renderAll();
 }
 
+/* the newest sync run: from the change log (always written in the same request as meta), falling back to meta */
+let LAST = null;  // {id, time: Date, counts: {new, mod, del}}
+const runTime = id => { const m = /^(\d{4}-\d\d-\d\d)_(\d\d)(\d\d)$/.exec(id || ""); return m ? new Date(`${m[1]}T${m[2]}:${m[3]}:00+11:00`) : null; };
+async function loadLast() {
+  let runs = {};
+  try { runs = await loadRuns(); } catch (e) {}
+  const id = Object.keys(runs).sort().pop();
+  const metaT = META ? parseD(META.lastRun) : null, logT = runTime(id);
+  if (id && (!metaT || (logT && logT - metaT > 5 * 60e3))) {
+    const items = Object.values(runs[id] || {}).filter(c => c && c.t !== "none");
+    const n = t => items.filter(c => c.t === t).length;
+    LAST = {id, time: logT, counts: {new: n("new"), mod: n("mod"), del: n("del")}};
+  } else {
+    LAST = {id: META && META.runId, time: metaT, counts: (META && META.changes) || {}};
+  }
+}
 function renderSync() {
   if (!META) return;
-  const hrs = (Date.now() - parseD(META.lastRun)) / 36e5;
-  $("#sync").innerHTML = `<span class="dot ${hrs > 30 ? "warn" : ""}"></span>${L("同步于 {t} · {n} 台", {t: fmtDT(META.lastRun), n: fmtN(META.vehicles)})}`;
+  const t = (LAST && LAST.time) || parseD(META.lastRun);
+  const hrs = (Date.now() - t) / 36e5;
+  const ts = t.toLocaleDateString("en-CA") + " " + t.toTimeString().slice(0, 5);
+  $("#sync").innerHTML = `<span class="dot ${hrs > 30 ? "warn" : ""}"></span>${L("同步于 {t} · {n} 台", {t: ts, n: fmtN(META.vehicles)})}`;
 }
 let openKey = null;
 function renderAll() {
@@ -372,7 +391,7 @@ function renderOverview() {
   const nThis = act.filter(r => r._fy === thisM).length, nPrev = act.filter(r => r._fy === prevM).length;
   const nYear = act.filter(r => (r._fy || "").startsWith(y)).length;
   const cfgPct = act.length ? act.filter(r => r.hasConfig).length / act.length * 100 : 0;
-  const ch = META.changes || {};
+  const ch = (LAST && LAST.counts) || META.changes || {};
   $("#kpis").innerHTML = [
     [L("在用车辆"), fmtN(act.length), L("共 {n} 台，含已取消", {n: fmtN(ROWS.length)})],
     [L("本月新车"), fmtN(nThis), L("上月 {n}", {n: fmtN(nPrev)})],
