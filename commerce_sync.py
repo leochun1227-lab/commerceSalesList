@@ -302,25 +302,48 @@ def config_sources(v):
 
 
 def compact_config(r):
+    """groups: option name -> chosen value; ids: option name -> SAP code of that value (valueId, e.g. SR2716604).
+    An option with several values keeps them in the same order in both, joined with "; "."""
     groups = collections.OrderedDict()
+    ids = collections.OrderedDict()
     for g in r.get("groups", []):
         gd = g.get("groupDescription") or g.get("id") or "Other"
         for it in g.get("characteristicValues", []):
             ch = it.get("characteristic") or it.get("characteristicId")
             groups.setdefault(gd, collections.OrderedDict())
+            ids.setdefault(gd, collections.OrderedDict())
             prev = groups[gd].get(ch)
             val = str(it.get("value"))
+            vid = str(it.get("valueId") or "")
             groups[gd][ch] = val if prev is None else f"{prev}; {val}"
-    return {"productCode": r.get("productCode"), "groups": groups}
+            ids[gd][ch] = vid if prev is None else f"{ids[gd][ch]}; {vid}"
+    return {"productCode": r.get("productCode"), "groups": groups, "ids": ids}
+
+
+def has_option_codes(cfg):
+    """False for configurations saved before the option codes were kept (they are fetched again once)."""
+    return bool(cfg) and "ids" in cfg
+
+
+def config_fp(cfg):
+    """Fingerprint of what the customer chose. The option codes are left out so that adding them to an
+    unchanged configuration is not reported as a change."""
+    return fingerprint({"productCode": cfg.get("productCode"), "groups": cfg.get("groups")} if cfg else None)
 
 
 def fb_config(cfg):
     """Firebase keys may not contain . $ # [ ] / (e.g. the option "H.W.S."), so option names are stored as values:
-    {"productCode": ..., "groups": [{"g": group, "c": [[option, value], ...]}, ...]}"""
+    {"productCode": ..., "groups": [{"g": group, "c": [[option, value, code], ...]}, ...]}
+    code is the SAP code of the chosen value (several values: joined with "; " like the value itself)."""
     if not cfg:
         return None
+    if not has_option_codes(cfg):
+        return {"productCode": cfg.get("productCode"),
+                "groups": [{"g": g, "c": [[ch, val] for ch, val in chars.items()]} for g, chars in cfg["groups"].items()]}
+    ids = cfg["ids"]
     return {"productCode": cfg.get("productCode"),
-            "groups": [{"g": g, "c": [[ch, val] for ch, val in chars.items()]} for g, chars in cfg["groups"].items()]}
+            "groups": [{"g": g, "c": [[ch, val, ids.get(g, {}).get(ch, "")] for ch, val in chars.items()]}
+                       for g, chars in cfg["groups"].items()]}
 
 
 BAD_KEY = re.compile(r"[.$#\[\]/\x00-\x1f\x7f]")
@@ -689,7 +712,8 @@ def main():
     log(f"vehicles: {len(vehicles)}")
 
     # 3. configurations: fetch for new vehicles, vehicles whose order set/updatedTime changed, and some failed ones
-    need, retry = [], []
+    #    plus, once, every configuration saved before the option codes were kept (the old one stays if a fetch fails)
+    need, retry, upgrade = [], [], []
     for k, v in vehicles.items():
         prev = old.get(k)
         if args.full_config or not prev:
@@ -698,9 +722,12 @@ def main():
             need.append(k)
         elif not prev.get("cfg"):
             retry.append((prev.get("cfgTried") or "", k))
+        elif not has_option_codes(prev["cfg"]):
+            upgrade.append(k)
     retry = [k for _, k in sorted(retry)][: cfg["retry_failed_config_per_run"]]
-    todo = need + retry
-    log(f"configs to fetch: {len(need)} new/changed + {len(retry)} retries")
+    todo = need + upgrade + retry
+    log(f"configs to fetch: {len(need)} new/changed + {len(retry)} retries"
+        + (f" + {len(upgrade)} to add option codes (one-off)" if upgrade else ""))
 
     new_cfg = {}
     done[0] = 0
@@ -728,7 +755,7 @@ def main():
     log(f"configs fetched: {sum(1 for r in new_cfg.values() if r['cfg'])}/{len(todo)} ok, SAP calls {sap.calls}")
 
     # 4. new snapshot + diff -------------------------------------------------------------------------------
-    snapshot, changes = {}, {}
+    snapshot, changes, codes_added = {}, {}, []
     for k, v in vehicles.items():
         prev = old.get(k, {})
         if k in new_cfg:
@@ -757,22 +784,26 @@ def main():
             f = [INDEX_FIELDS[i] for i, (a, b) in enumerate(zip(prev.get("idx", []), s["idx"])) if a != b]
             if fingerprint(prev.get("vehicle")) != fingerprint(v) and not f:
                 f = ["orders"]
-            if fingerprint(prev.get("cfg")) != fingerprint(c.get("cfg")):
+            if config_fp(prev.get("cfg")) != config_fp(c.get("cfg")):
                 f.append("config")
             if f:
                 changes[k] = {"t": "mod", "c": v["chassis"], "so": v["so"], "d": v["dealer"], "m": v["model"], "f": f}
+            elif fingerprint(prev.get("cfg")) != fingerprint(c.get("cfg")):
+                codes_added.append(k)  # same choices, option codes added: rewrite the stored configuration only
     if not args.users:
         for k, prev in old.items():
             if k not in vehicles:
                 pv = prev["vehicle"]
                 changes[k] = {"t": "del", "c": pv["chassis"], "so": pv["so"], "d": pv["dealer"], "m": pv["model"]}
     counts = collections.Counter(c["t"] for c in changes.values())
-    log(f"diff: {counts.get('new', 0)} new, {counts.get('mod', 0)} changed, {counts.get('del', 0)} gone")
+    log(f"diff: {counts.get('new', 0)} new, {counts.get('mod', 0)} changed, {counts.get('del', 0)} gone"
+        + (f"; option codes added to {len(codes_added)} unchanged configurations" if codes_added else ""))
 
     stats = config_stats(snapshot)
     meta = {"lastRun": run_at.isoformat(timespec="seconds"), "runId": run_id, "vehicles": len(snapshot),
             "active": sum(1 for s in snapshot.values() if s["vehicle"]["active"]),
-            "withConfig": sum(1 for s in snapshot.values() if s.get("cfg")), "orders": len(orders),
+            "withConfig": sum(1 for s in snapshot.values() if s.get("cfg")),
+            "withOptionCodes": sum(1 for s in snapshot.values() if has_option_codes(s.get("cfg"))), "orders": len(orders),
             "unreadableOrders": sum(unreadable.values()), "sapCalls": sap.calls,
             "changes": {"new": counts.get("new", 0), "mod": counts.get("mod", 0), "del": counts.get("del", 0)},
             "indexFields": INDEX_FIELDS, "seconds": int(time.time() - t0)}
@@ -813,10 +844,14 @@ def main():
                 upd[f"index/{k}"] = None
                 upd[f"vehicles/{k}"] = None
                 upd[f"config/{k}"] = None
+        if not full:
+            for k in codes_added:
+                upd[f"config/{k}"] = fb_config(snapshot[k].get("cfg"))
         upd["configStats"] = stats
         upd["meta"] = meta
         upd[f"changes/{run_id}"] = changes or {"_none": {"t": "none"}}
-        log(f"Firebase: writing {'ALL ' if full else ''}{len(targets)} vehicles ...")
+        log(f"Firebase: writing {'ALL ' if full else ''}{len(targets)} vehicles"
+            + (f" + {len(codes_added)} configurations with option codes" if codes_added and not full else "") + " ...")
         fb.patch_many(upd)
         try:
             url_keys = fb._req("GET", "changes", query="shallow=true") or {}

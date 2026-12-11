@@ -6,3 +6,5 @@ logs/
 *-firebase-adminsdk-*.json
 __pycache__/
 .env
+firebase-service-account.json
+sap_orders.json

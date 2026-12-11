@@ -12,6 +12,7 @@ render.yaml          Render 蓝图：一次性建好上面两个服务
 requirements.txt     Python 依赖
 commerce_sync.py     同步脚本（通过环境变量配置，不需要配置文件）
 web/index.html       网页
+sap_orders_sync.py   SAP 订单状态 -> Firebase，在公司电脑上跑（不在 Render 上跑，见下面「SO BOM 页」）
 ```
 
 ## 部署步骤
@@ -58,6 +59,28 @@ Orderdesk（regent-orderdesk）每天从 `/commerce/index` 导入订单，替代
 - `expected`：当前销售单的要求交付日期（没有则为空）。
 
 新字段只会加在末尾，网页按字段名读取，不受影响。**部署这一版后的第一次运行会把全部车辆重写一遍**（约 100 MB，时间比平时长），配置不会重新下载；之后恢复为只写变化。
+
+## SO BOM 页
+
+网页的「SO BOM」页做三件事：列出 SAP 里还没发货的工厂订单（审批到哪一步、SAP 里有没有 SO BOM）；勾选车辆后生成给 SAP ZPPC03 上传的 Excel（和 CRMBOM 宏的输出一样，另外把“创建日期”填上当天）；把多台车合并成一个文件。上传之后 SAP 报什么问题，还是人工处理。
+
+它用到三样数据：
+
+| 数据 | 从哪来 |
+|---|---|
+| 每台车配置里的选项代码 | `commerce_sync.py`。**部署这一版后的第一次运行会把所有车的配置重新下载一遍**补上代码（只这一次，时间比平时长），变更记录里不会因此多出一堆修改。 |
+| SAP 订单状态（Firebase 的 `/commerce/sap`） | `sap_orders_sync.py`，在公司电脑上跑。SAP 在公司内网，Render 连不到。只对 SAP 做查询。 |
+| SuperBOM | 用的人在页面上选现在在用的 `CRM_BOM_vX.xlsx`。只存在那台电脑的浏览器里，换电脑或 CRM_BOM 更新后要重新选。 |
+
+没跑 `sap_orders_sync.py` 时页面也能用：列表改成 Commerce 里的车辆，只是看不到审批和 BOM 状态。
+
+### 在公司电脑上跑 sap_orders_sync.py
+
+1. 装依赖：`py -m pip install pyodbc google-auth requests`
+2. SAP 连接（二选一）：用 `hdbuserstore SET HANA_RO <主机:端口> <用户> <密码>` 存一个名叫 `HANA_RO` 的 key；或者设环境变量 `SAP_HANA_DSN`。
+3. Firebase：把服务账号的 JSON 文件（从 Firebase 下载下来的原文件名就行）放在脚本旁边。**不要提交到 Git**，`.gitignore` 已经排除。
+4. 先试：`py sap_orders_sync.py --dry-run`（只在旁边生成 `sap_orders.json`，不写 Firebase），再正式跑：`py sap_orders_sync.py`
+5. 定时跑，比如每小时一次：`schtasks /Create /SC HOURLY /TN "SAP orders to Firebase" /TR "py C:\放脚本的文件夹\sap_orders_sync.py"`
 
 ## 注意
 

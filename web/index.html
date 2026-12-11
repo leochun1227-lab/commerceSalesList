@@ -125,6 +125,23 @@ mark{background:#fef08a;padding:0 1px;border-radius:2px}
 .err-box{background:var(--red-50);color:#991b1b;border:1px solid #fecaca;border-radius:var(--radius);padding:14px 16px;margin-bottom:14px;display:none}
 .loading{color:var(--muted);padding:30px;text-align:center}
 @media (max-width:1100px){.kpis{grid-template-columns:repeat(2,1fr)}.two,.three,.ca{grid-template-columns:1fr}.search{width:100%}}
+/* SO BOM */
+.btn:disabled{opacity:.5;cursor:default}
+.stepn{display:inline-flex;width:20px;height:20px;border-radius:50%;background:var(--indigo);color:#fff;font-size:11px;font-weight:700;align-items:center;justify-content:center;margin-right:8px}
+.bom-h{font-size:14px;font-weight:650;color:var(--text);display:flex;align-items:center}
+.bom-note{background:var(--amber-50);color:#92400e;border:1px solid #fde68a;border-radius:var(--radius);padding:12px 16px;margin-bottom:14px;display:none}
+.bom-warn{background:var(--amber-50);border:1px solid #fde68a;border-radius:8px;padding:8px 12px;margin:8px 0;color:#92400e}
+.bom-warn summary{cursor:pointer;font-weight:600}
+.bom-warn ul{margin:6px 0 0;padding-left:18px}
+.kpi.pick{cursor:pointer}.kpi.pick:hover{border-color:#c7d2fe}.kpi.pick.on{border-color:var(--indigo);box-shadow:0 0 0 3px var(--indigo-50)}
+#bomTbl td:first-child,#bomTbl th:first-child{width:30px;padding-right:0}
+.t-red{color:var(--red)}.t-am{color:var(--amber)}.t-ok{color:var(--emerald)}.t-mu{color:var(--muted)}
+#bomRes td{white-space:normal;vertical-align:top}
+#bomRes td.nw{white-space:nowrap}
+.bom-lines{margin:4px 0 8px;border:1px solid var(--line);border-radius:8px;overflow:hidden}
+.bom-lines td,.bom-lines th{padding:4px 10px;font-size:12px}
+.kpis4{grid-template-columns:repeat(4,minmax(0,1fr))}
+@media (max-width:1100px){.kpis4{grid-template-columns:repeat(2,1fr)}}
 </style>
 </head>
 <body>
@@ -135,6 +152,7 @@ mark{background:#fef08a;padding:0 1px;border-radius:2px}
     <button class="tab" data-v="orders" data-i18n="订单">订单</button>
     <button class="tab" data-v="cfg" data-i18n="配置分析">配置分析</button>
     <button class="tab" data-v="changes" data-i18n="变更记录">变更记录</button>
+    <button class="tab" data-v="bom" data-i18n="SO BOM">SO BOM</button>
   </nav>
   <div class="sync" id="sync"><span class="dot warn"></span>…</div>
   <span class="seg lang" id="langSeg"><button data-l="zh">中文</button><button data-l="en">EN</button></span>
@@ -198,10 +216,738 @@ mark{background:#fef08a;padding:0 1px;border-radius:2px}
 
   <!-- changes -->
   <section class="view" id="v-changes"><div id="runs"><div class="loading">…</div></div></section>
+
+  <!-- SO BOM -->
+  <section class="view" id="v-bom">
+    <div class="bom-note" id="bomNote"></div>
+    <div class="grid kpis4" id="bomKpis"></div>
+    <div class="card" style="margin-top:14px">
+      <h3><span class="bom-h"><span class="stepn">1</span><span data-i18n="SuperBOM（CRM_BOM Excel）"></span></span></h3>
+      <div id="bomSuper"></div>
+      <input type="file" id="bomFile" accept=".xlsx,.xlsm" style="display:none">
+    </div>
+    <div class="card" style="margin-top:14px">
+      <h3><span class="bom-h"><span class="stepn">2</span><span data-i18n="勾选要做 BOM 的车"></span></span><span class="seg" id="bomSeg"></span></h3>
+      <div class="filters">
+        <input class="in" id="bomQ" style="flex:1;min-width:300px;max-width:520px" data-i18n-ph="搜车架号 / 订单号 / 车型 / 客户；也可以一次粘贴多个车架号或订单号">
+        <button class="btn" id="bomAll" data-i18n="勾选列表里的全部"></button>
+        <button class="btn" id="bomNone" data-i18n="清空勾选"></button>
+        <label style="display:flex;gap:6px;align-items:center;color:var(--muted);cursor:pointer"><input type="checkbox" id="bomOnlySel"><span data-i18n="只看已勾选"></span></label>
+        <button class="btn" id="bomXlsx" data-i18n="导出列表 Excel"></button>
+        <button class="btn" id="bomReload" data-i18n-title="重新读取 SAP 订单状态" data-i18n="刷新"></button>
+        <span class="count" id="bomCount"></span>
+      </div>
+      <div class="tbl-wrap" style="max-height:440px"><table id="bomTbl"><thead></thead><tbody></tbody></table></div>
+    </div>
+    <div class="card" style="margin-top:14px">
+      <h3><span class="bom-h"><span class="stepn">3</span><span data-i18n="生成 SO BOM（给 SAP ZPPC03 上传用的 Excel）"></span></span></h3>
+      <div id="bomRun"></div>
+    </div>
+  </section>
 </main>
 
 <div class="shade" id="shade"></div>
 <aside class="drawer" id="drawer"><div class="dh" id="dh"></div><div class="db" id="db"></div></aside>
+
+<script>
+/* ======================== SO BOM generator ========================
+   Builds the sales-order BOM of a vehicle the way the CRMBOM macro (Copy_Macro_v16.6) does and writes the
+   upload workbook for SAP transaction ZPPC03. No page code in here.                                    */
+const SoBom = (() => {
+// Sales-order BOM ("SO BOM") generation for the SAP upload transaction ZPPC03.
+//
+// This is a faithful re-implementation of the CRMBOM macro in Copy_Macro_v16.6.xlsm:
+//   base BOM of the model + parts of every selected option + consumables,
+// read from the SuperBOM workbook (CRM_BOM_vX.xlsx). The only difference is the
+// source of the selected option codes: the macro reads them from the spec sheet
+// Excel, this module receives them from the stored vehicle configuration.
+//
+// Pure module (no DOM, no dependencies) so it runs in the browser and in `node --test`.
+
+const SUPER_BOM_FORMAT = 1;
+const SO_BOM_ITEM_NUMBER = 10;
+const SO_BOM_PLANT = 3111;
+const SO_BOM_BASE_QUANTITY = 1;
+
+const OPTION_SHEET = 'CRM Option BOM';
+const CONSUMABLE_SHEET = 'Consumable BOM';
+const CRM_CHANGE_SHEET = 'CRM Change';
+const BASE_SHEET_PATTERN = /^(\d{4}) (\S+) Base BOM$/;
+
+// "CRM Change" tab of Copy_Macro_v16.6.xlsm: option codes that are wrong in CRM for a
+// model and must be replaced before the option BOM is looked up. A SuperBOM workbook
+// that carries its own "CRM Change" sheet overrides this list.
+const DEFAULT_CRM_CHANGES = [
+  ['2024 SRP18', 'SP2404029', 'SP2404030', ''],
+  ['2025 SRH', 'SH2513102', 'SH2513103', ''],
+  ['2025 SRH', 'SH2509808', 'SH2509809', ''],
+  ['2024 SRT', 'ST2409803', 'ST2409806', ''],
+  ['2024 SRL', 'SL2409802', 'SL2409805', ''],
+  ['2024 SRL', 'SL2409803', 'SL2409806', ''],
+  ['2024 NGB', 'SB2409802', 'SB2409805', ''],
+  ['2024 NGB', 'SB2409803', 'SB2409806', ''],
+  ['2024 NGC', 'SC2409802', 'SC2409805', ''],
+  ['2024 NGC', 'SC2409803', 'SC2409806', ''],
+  ['2023 SRC', 'SR2309802', 'SR2309805', ''],
+  ['2023 SRC', 'SR2309803', 'SR2309806', ''],
+  ['2024 SRP', 'SP2409802', 'SP2409805', ''],
+  ['2024 SRP', 'SP2409803', 'SP2409806', ''],
+  ['2024 SRP', 'SP2410402', 'SP2410404', ''],
+  ['2023 SRC', 'SR2310402', 'SR2310404', ''],
+  ['2024 SRT', 'ST2410402', 'ST2410405', ''],
+  ['2024 NGC', 'SC2410402', 'SC2410404', ''],
+  ['2024 NGB', 'SB2410402', 'SB2410404', ''],
+  ['2026 SRC', 'SR2610402', 'SR2610404', ''],
+  ['2026 SRT', 'ST2610402', 'ST2410405', ''],
+  ['2025 SRV22.3', 'SV2503503', 'SV2503506', ''],
+  ['2024 SRT', 'ST2403602', 'ST2403603', 'ST2410403'],
+  ['2024 SRT', 'ST2410401', 'ST2410407', ''],
+  ['2024 SRT', 'ST2410404', 'ST2410405', ''],
+  ['2024 SRT', 'ST2410503', 'ST2410504', ''],
+  ['2026 SRT', 'ST2603602', 'ST2603603', 'ST2610403'],
+  ['2026 SRT', 'ST2610401', 'ST2610407', ''],
+  ['2026 SRT', 'ST2610404', 'ST2610405', ''],
+  ['2026 SRT', 'ST2610503', 'ST2610504', ''],
+].map(([model, wrong, correct, except]) => ({model, wrong, correct, except}));
+
+// Chassis prefix -> series used in the Base BOM sheet names ("data" tab of the macro).
+const CHASSIS_PREFIX_SERIES = {
+  LRV: 'SRC', NG: 'NG', RRV: 'RRV', LRP: 'SRP', LRX: 'SRX', LRT: 'SRT', NGC: 'NGC', NGB: 'NGB', LRL: 'SRL', LRH: 'SRH',
+  SRC: 'SRC', SRP: 'SRP', SRT: 'SRT', SRL: 'SRL', SRH: 'SRH', SRS: 'SRS', SRX: 'SRX', SRV: 'SRV', SRM: 'SRM',
+};
+
+const isBlank = (value) => value === null || value === undefined || value === '';
+const asText = (value) => (isBlank(value) ? '' : String(value));
+const sameText = (a, b) => asText(a).toLowerCase() === asText(b).toLowerCase();
+
+// VBA IsNumeric for the values that occur in the SuperBOM (numbers and numeric text).
+function isNumericLike(value) {
+  if (typeof value === 'number') return Number.isFinite(value);
+  if (typeof value !== 'string') return false;
+  return /^[+-]?(\d+(\.\d*)?|\.\d+)([eEdD][+-]?\d+)?$/.test(value.trim());
+}
+
+const toNumber = (value) => (typeof value === 'number' ? value : Number(String(value).trim().replace(/[dD]/, 'e')));
+
+/** "SRC266337" / "src-266337" -> "SRC266337" (the key used by the schedule and by Commerce). */
+function normalizeChassis(chassis) {
+  return asText(chassis).trim().toUpperCase().replace(/[\s-]+/g, '');
+}
+
+/** "SRC266337" -> "SRC-266337": the chassis spelling the macro uses for its file names. */
+function dashedChassis(chassis) {
+  const plain = normalizeChassis(chassis);
+  const match = plain.match(/^([A-Z]+)(\d.*)$/);
+  return match ? `${match[1]}-${match[2]}` : plain;
+}
+
+function seriesFromChassis(chassis) {
+  const prefix = (normalizeChassis(chassis).match(/^[A-Z]+/) || [''])[0];
+  return CHASSIS_PREFIX_SERIES[prefix] || prefix;
+}
+
+// ---------------------------------------------------------------------------
+// SuperBOM workbook -> compact JSON
+// ---------------------------------------------------------------------------
+
+// A part number SAP will not accept as it stands: a placeholder such as "?" or one typed with spaces around it.
+const isSuspiciousPart = (part) => typeof part === 'string' && (part !== part.trim() || !/^[A-Za-z0-9][A-Za-z0-9._/-]{3,}$/.test(part.trim()));
+
+const lastFilledRow = (rows, column) => {
+  for (let index = rows.length - 1; index >= 0; index -= 1) {
+    if (!isBlank(rows[index]?.[column])) return index + 1;
+  }
+  return 0;
+};
+
+const trimTrailing = (cells) => {
+  let end = cells.length;
+  while (end > 0 && isBlank(cells[end - 1])) end -= 1;
+  return cells.slice(0, end).map((cell) => (cell === undefined ? null : cell));
+};
+
+/**
+ * Turn the SuperBOM workbook into the JSON the generator works on.
+ * `sheets` maps a sheet name to its rows (arrays of raw cell values, row 1 first, column A first).
+ */
+function parseSuperBomSheets(sheets, meta = {}) {
+  const optionSheet = sheets[OPTION_SHEET];
+  const consumableSheet = sheets[CONSUMABLE_SHEET];
+  if (!optionSheet) throw new Error(`Sheet "${OPTION_SHEET}" not found - this is not a SuperBOM (CRM BOM) workbook.`);
+  if (!consumableSheet) throw new Error(`Sheet "${CONSUMABLE_SHEET}" not found - this is not a SuperBOM (CRM BOM) workbook.`);
+  if (asText(optionSheet[0]?.[2]).trim() !== 'BOM Level') throw new Error('Old Standard CRM BOM: column C of "CRM Option BOM" must be "BOM Level".');
+
+  const warnings = [];
+  const flagPart = (part, where) => {
+    if (isSuspiciousPart(part)) warnings.push(`${where}: part number "${part}" is not a clean SAP part number.`);
+  };
+  // columns A SAP Code, B Spec and Option, C BOM Level, D Part Number, E Part Name, F Qty, I Special
+  const optionRows = optionSheet.map((row = []) => trimTrailing([row[0], row[1], row[2], row[3], row[4], row[5], row[8]]));
+  const optionLastRowA = lastFilledRow(optionSheet, 0);
+  optionRows.forEach((row, index) => {
+    if (index >= 4 && !isBlank(row[2])) flagPart(row[3], `${OPTION_SHEET} row ${index + 1}`);
+  });
+
+  const consumables = [];
+  const consumableLast = lastFilledRow(consumableSheet, 0);
+  for (let index = 1; index < consumableLast; index += 1) {
+    const row = consumableSheet[index] || [];
+    if (isBlank(row[0])) continue;
+    if (!isNumericLike(row[2])) warnings.push(`${CONSUMABLE_SHEET} row ${index + 1}: quantity "${asText(row[2])}" is not a number.`);
+    flagPart(row[0], `${CONSUMABLE_SHEET} row ${index + 1}`);
+    consumables.push([row[0], isBlank(row[1]) ? null : row[1], isBlank(row[2]) ? null : row[2]]);
+  }
+
+  const baseSheets = [];
+  for (const [title, rows] of Object.entries(sheets)) {
+    const match = title.match(BASE_SHEET_PATTERN);
+    if (!match) continue;
+    const header = rows[0] || [];
+    const materials = rows[1] || [];
+    let lastColumn = header.length;
+    while (lastColumn > 0 && isBlank(header[lastColumn - 1])) lastColumn -= 1;
+    const columns = [];
+    for (let column = 3; column < lastColumn; column += 1) {
+      if (!isBlank(header[column])) columns.push(column);
+    }
+    const models = columns.map((column) => ({name: header[column], material: isBlank(materials[column]) ? null : materials[column]}));
+    const partRows = [];
+    const lastRow = lastFilledRow(rows, 0);
+    for (let index = 2; index < lastRow; index += 1) {
+      const row = rows[index] || [];
+      const quantities = columns.map((column) => (isBlank(row[column]) ? null : row[column]));
+      if (isBlank(row[0])) {
+        if (quantities.some((quantity) => quantity !== null)) warnings.push(`${title} row ${index + 1}: quantities without a part number were ignored.`);
+        continue;
+      }
+      quantities.forEach((quantity, position) => {
+        if (quantity !== null && !isNumericLike(quantity)) warnings.push(`${title} row ${index + 1}, ${asText(models[position].name)}: quantity "${asText(quantity)}" is not a number.`);
+      });
+      if (quantities.some((quantity) => quantity !== null)) flagPart(row[0], `${title} row ${index + 1}`);
+      partRows.push(trimTrailing([row[0], isBlank(row[1]) ? null : row[1], ...quantities]));
+    }
+    baseSheets.push({title, year: Number(match[1]), series: match[2], models, rows: partRows});
+  }
+  if (!baseSheets.length) throw new Error('No "<year> <series> Base BOM" sheet found - this is not a SuperBOM (CRM BOM) workbook.');
+
+  let crmChanges = DEFAULT_CRM_CHANGES;
+  let crmChangesSource = 'built-in (Copy_Macro_v16.6)';
+  const changeSheet = sheets[CRM_CHANGE_SHEET];
+  if (changeSheet) {
+    crmChanges = [];
+    crmChangesSource = 'workbook';
+    for (let index = 2; index < changeSheet.length; index += 1) {
+      const row = changeSheet[index] || [];
+      if (isBlank(row[0]) || isBlank(row[1])) continue;
+      crmChanges.push({model: asText(row[0]), wrong: asText(row[1]), correct: asText(row[3]), except: asText(row[6])});
+    }
+  }
+
+  const optionCodes = optionRows.filter((row, index) => index >= 4 && typeof row[0] === 'string' && /^S\w+/.test(row[0]) && !isNumericLike(row[0])).length;
+  return {
+    format: SUPER_BOM_FORMAT,
+    meta,
+    optionRows,
+    optionLastRowA,
+    consumables,
+    baseSheets,
+    crmChanges,
+    crmChangesSource,
+    stats: {
+      optionCodes,
+      optionsWithParts: optionRows.filter((row, index) => index >= 4 && !isBlank(row[0]) && !isNumericLike(row[0]) && !isBlank(row[2])).length,
+      consumables: consumables.length,
+      baseSheets: baseSheets.length,
+      models: baseSheets.reduce((total, sheet) => total + sheet.models.length, 0),
+    },
+    warnings,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Excel-compatible ordering (the macro sorts the generated rows by description)
+// ---------------------------------------------------------------------------
+
+// Excel sorts text with the Windows "word sort": case-insensitive, hyphens and apostrophes
+// ignored, punctuation before digits before letters.
+const PUNCTUATION_ORDER = ' !"#$%&()*,./:;?@[\\]^_`{|}~+<=>';
+
+function textSortKey(value) {
+  const folded = String(value).normalize('NFD').replace(/[̀-ͯ]/g, '').toUpperCase();
+  const weights = [];
+  let ignored = 0;
+  for (const char of folded) {
+    if (char === "'" || char === '-') {
+      ignored += 1;
+      continue;
+    }
+    const code = char.codePointAt(0);
+    if (char === ' ' || char === '\t') weights.push(0);
+    else if (code >= 48 && code <= 57) weights.push(1e6 + code);
+    else if (code >= 65 && code <= 90) weights.push(2e6 + code);
+    else {
+      const position = PUNCTUATION_ORDER.indexOf(char);
+      if (position >= 0) weights.push(position);
+      else if (/\p{L}/u.test(char)) weights.push(3e6 + code);
+      else weights.push(1000 + code);
+    }
+  }
+  return {weights, ignored};
+}
+
+function excelTextCompare(a, b) {
+  const left = textSortKey(a);
+  const right = textSortKey(b);
+  const length = Math.min(left.weights.length, right.weights.length);
+  for (let index = 0; index < length; index += 1) {
+    if (left.weights[index] !== right.weights[index]) return left.weights[index] - right.weights[index];
+  }
+  if (left.weights.length !== right.weights.length) return left.weights.length - right.weights.length;
+  return left.ignored - right.ignored;
+}
+
+/** Ascending Excel sort of cell values: numbers first, then text, blanks last. */
+function excelValueCompare(a, b) {
+  const rank = (value) => (isBlank(value) ? 2 : typeof value === 'number' ? 0 : 1);
+  if (rank(a) !== rank(b)) return rank(a) - rank(b);
+  if (rank(a) === 0) return a - b;
+  if (rank(a) === 1) return excelTextCompare(a, b);
+  return 0;
+}
+
+// ---------------------------------------------------------------------------
+// Generation
+// ---------------------------------------------------------------------------
+
+function findBaseColumn(superBom, {materialCode, modelYear, series, model}) {
+  if (!isBlank(materialCode)) {
+    for (const sheet of superBom.baseSheets) {
+      const position = sheet.models.findIndex((entry) => sameText(asText(entry.material).trim(), asText(materialCode).trim()));
+      if (position >= 0) return {sheet, position};
+    }
+  }
+  if (!isBlank(modelYear) && !isBlank(model)) {
+    const wantedSeries = asText(series) || asText(model).slice(0, 3);
+    const sheet = superBom.baseSheets.find((entry) => sameText(entry.title, `${modelYear} ${wantedSeries} Base BOM`));
+    if (sheet) {
+      // Range.Find starts after the first cell and wraps around.
+      const order = [...sheet.models.keys()].slice(1).concat(0);
+      const position = order.find((index) => sameText(sheet.models[index].name, model));
+      if (position !== undefined) return {sheet, position};
+    }
+  }
+  return null;
+}
+
+function applyCrmChanges(codes, changes, modelYear, modelName) {
+  const applied = [];
+  const full = `${modelYear} ${modelName}`;
+  const short = `${modelYear} ${asText(modelName).slice(0, 3)}`;
+  for (let index = 0; index < codes.length; index += 1) {
+    for (const change of changes) {
+      if ((change.model !== full && change.model !== short) || codes[index] !== change.wrong) continue;
+      if (change.except && codes.some((code) => sameText(code, change.except))) continue;
+      applied.push({model: change.model, wrong: change.wrong, correct: change.correct});
+      codes[index] = change.correct;
+    }
+  }
+  return applied;
+}
+
+function findOptionRow(superBom, lookup) {
+  // Range("A5:A" & lastrow).Find(...): whole-cell, case-insensitive, row 5 is looked at last.
+  const rows = superBom.optionRows;
+  const last = Math.min(superBom.optionLastRowA, rows.length);
+  for (let rowNumber = 6; rowNumber <= last; rowNumber += 1) {
+    if (sameText(rows[rowNumber - 1]?.[0], lookup)) return rowNumber - 1;
+  }
+  if (last >= 5 && sameText(rows[4]?.[0], lookup)) return 4;
+  return -1;
+}
+
+/**
+ * Build the SO BOM lines of one vehicle.
+ *
+ * input: {
+ *   materialCode   vehicle material (SAP / Commerce product code, e.g. "Z12112513") - preferred way to find the model
+ *   modelYear, model, series   fallback: the way the macro finds the model ("2027", "SRC22S", "SRC")
+ *   optionCodes    selected option codes in configuration order (e.g. "SR2716604")
+ * }
+ * result: {ok, issues[], warnings[], lines[], material, modelName, modelYear, series, sheetTitle, crmChanges[]}
+ * lines: {part, description, quantity, station} - first line stays first, the rest is sorted like the macro does.
+ */
+function generateSoBom(superBom, input) {
+  const issues = [];
+  const warnings = [];
+  const base = findBaseColumn(superBom, input);
+  if (!base) {
+    const wanted = !isBlank(input.materialCode) ? `material ${input.materialCode}` : `${asText(input.modelYear)} ${asText(input.model)}`.trim() || 'this vehicle';
+    return {ok: false, issues: [{kind: 'missing-standard-bom', detail: wanted, message: `Missing Standard BOM (${wanted})`}], warnings, lines: [], crmChanges: []};
+  }
+  const {sheet, position} = base;
+  const modelName = asText(sheet.models[position].name);
+  const material = sheet.models[position].material;
+  const modelYear = sheet.year;
+  if (isBlank(material)) issues.push({kind: 'missing-material', message: `${sheet.title}: no material code in row 2 for ${modelName}`});
+  const compact = (value) => asText(value).toLowerCase().replace(/[^a-z0-9]/g, '');
+  if (!isBlank(input.model) && compact(input.model) !== compact(modelName)) {
+    warnings.push({kind: 'model-mismatch', expected: asText(input.model), actual: modelName, message: `Schedule model "${asText(input.model)}" differs from the SuperBOM model "${modelName}" of material ${asText(material)}.`});
+  }
+  if (!isBlank(input.modelYear) && Number(input.modelYear) !== modelYear) {
+    warnings.push({kind: 'year-mismatch', expected: asText(input.modelYear), actual: String(modelYear), message: `Schedule model year "${asText(input.modelYear)}" differs from the SuperBOM sheet "${sheet.title}".`});
+  }
+
+  const lines = [];
+  const addQuantity = (line, quantity) => {
+    line.quantity = toNumber(line.quantity) + toNumber(quantity);
+  };
+  // Range("I3:I" & k).Find(part): whole-cell, case-insensitive, the first row is looked at last.
+  const findLine = (part) => {
+    for (let index = 1; index < lines.length; index += 1) {
+      if (sameText(lines[index].part, part)) return lines[index];
+    }
+    return lines.length && sameText(lines[0].part, part) ? lines[0] : null;
+  };
+
+  // 1. base BOM of the model
+  for (const row of sheet.rows) {
+    const quantity = row[2 + position];
+    if (isBlank(quantity)) continue;
+    if (!isNumericLike(quantity)) issues.push({kind: 'quantity-not-number', message: `${sheet.title}: quantity "${asText(quantity)}" of ${asText(row[0])} is not a number`});
+    lines.push({part: row[0], description: isBlank(row[1]) ? null : row[1], quantity, station: asText(row[0]).slice(0, 1).toLowerCase() === 'd' ? 'X' : null});
+  }
+
+  // 2. option BOM of every selected option
+  const codes = (input.optionCodes || []).map((code) => asText(code).trim());
+  const crmChanges = applyCrmChanges(codes, superBom.crmChanges || [], modelYear, modelName);
+  const specialKey = `${modelYear}${modelName.slice(0, 3)}`.toLowerCase();
+  for (const code of codes) {
+    if (code === '' || code[0] !== 'S' || code.slice(4, 7) === '165') continue;
+    const rowIndex = findOptionRow(superBom, `S${code.slice(-5)}`);
+    if (rowIndex < 0) {
+      issues.push({kind: 'missing-option-bom', code, message: `Missing Option ${code} BOM`});
+      continue;
+    }
+    const optionRow = superBom.optionRows[rowIndex];
+    if (isBlank(optionRow[2])) continue; // no BOM level: the option has no parts
+    const countCell = superBom.optionRows[rowIndex + 1]?.[0];
+    const extraRows = isNumericLike(countCell) ? toNumber(countCell) : 0;
+    for (let offset = 0; offset <= extraRows; offset += 1) {
+      const row = superBom.optionRows[rowIndex + offset] || [];
+      const special = asText(row[6]).toLowerCase();
+      const listed = special.includes(specialKey);
+      const bracketed = special.includes('(');
+      if ((listed && !bracketed) || (!listed && bracketed)) continue; // "2027SRC" = not for these, "( 2027SRC )" = only for these
+      const part = row[3];
+      const quantity = isBlank(row[5]) ? 0 : row[5];
+      if (isBlank(part)) {
+        issues.push({kind: 'option-without-part', code, message: `Option ${code}: row ${rowIndex + offset + 1} of "${OPTION_SHEET}" has no part number`});
+        continue;
+      }
+      if (!isNumericLike(quantity)) {
+        issues.push({kind: 'quantity-not-number', code, message: `Option ${code}: quantity "${asText(quantity)}" of ${asText(part)} is not a number`});
+        continue;
+      }
+      const existing = findLine(part);
+      if (existing) addQuantity(existing, quantity);
+      else lines.push({part, description: isBlank(row[4]) ? null : row[4], quantity: toNumber(quantity), station: null});
+    }
+  }
+
+  // 3. consumables (always appended, never merged)
+  for (const [part, description, quantity] of superBom.consumables) {
+    lines.push({part, description, quantity, station: null});
+  }
+
+  for (const line of lines) {
+    if (isSuspiciousPart(line.part)) {
+      warnings.push({kind: 'suspicious-part', part: line.part, description: asText(line.description).trim(), message: `Part number "${line.part}" (${asText(line.description).trim()}) is not a clean SAP part number - fix it in the SuperBOM or SAP will reject the row.`});
+    }
+  }
+
+  // 4. the macro sorts everything below the first row by description
+  const sorted = lines.slice(0, 1).concat(
+    lines
+      .slice(1)
+      .map((line, index) => ({line, index}))
+      .sort((a, b) => excelValueCompare(a.line.description, b.line.description) || a.index - b.index)
+      .map((entry) => entry.line),
+  );
+
+  return {
+    ok: issues.length === 0,
+    issues,
+    warnings,
+    lines: sorted,
+    material,
+    modelName,
+    modelYear,
+    series: sheet.series,
+    sheetTitle: sheet.title,
+    crmChanges,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Upload sheet (the "SO BOM Template" layout ZPPC03 reads)
+// ---------------------------------------------------------------------------
+
+const SO_BOM_HEADER = [
+  ['销售订单', '销售订单行号', '物料编码', '工厂', '基本数量', '创建日期', '物料描述', 'BOM文本', '组件物料号', '组件物料描述', '工位', '组件数量 ', '组件计量单位', '组件报废百分比', '成本核算标识 ', '存储地点'],
+  ['是', '是', '是', '是', '是', '是', '否', '否', '是', '否', '否', '是', '否', '否', '否', '否'],
+];
+// header cell styles per column: 1 = mandatory (red), 2 = mandatory date (red, yyyymmdd), 3 = optional (grey)
+const HEADER_STYLES = [1, 1, 1, 1, 1, 2, 3, 3, 1, 3, 3, 1, 3, 3, 3, 3];
+const COLUMN_WIDTHS = [9.5703125, 14, 9.5703125, 5.28515625, 9.5703125, 9.5703125, 9.5703125, 9.5703125, 11.7109375, 14, 5.28515625, 10, 14, 16.140625, 14.42578125, 9.5703125];
+
+/** "20261211": the creation date the way the upload sheet wants it (yyyymmdd, local time). */
+function soBomDate(date = new Date()) {
+  const two = (value) => String(value).padStart(2, '0');
+  return `${date.getFullYear()}${two(date.getMonth() + 1)}${two(date.getDate())}`;
+}
+
+/**
+ * Data rows (A..P) of one vehicle as the macro writes them. The macro leaves the creation date (column F) empty;
+ * pass `createdOn` ("yyyymmdd") to fill it. The station column keeps its "X" on the semi-van row.
+ */
+function soBomDataRows(salesOrder, result, createdOn = '') {
+  return result.lines.map((line) => {
+    const row = new Array(16).fill(null);
+    row[0] = asText(salesOrder).trim();
+    row[1] = SO_BOM_ITEM_NUMBER;
+    row[2] = result.material;
+    row[3] = SO_BOM_PLANT;
+    row[4] = SO_BOM_BASE_QUANTITY;
+    row[5] = asText(createdOn).trim() || null;
+    row[8] = line.part;
+    row[9] = line.description;
+    row[10] = line.station;
+    row[11] = isNumericLike(line.quantity) ? toNumber(line.quantity) : line.quantity;
+    return row;
+  });
+}
+
+const xmlText = (value) => String(value).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/g, '');
+const columnName = (index) => {
+  let name = '';
+  for (let n = index + 1; n > 0; n = Math.floor((n - 1) / 26)) name = String.fromCharCode(65 + ((n - 1) % 26)) + name;
+  return name;
+};
+
+const NS_MAIN = 'http://schemas.openxmlformats.org/spreadsheetml/2006/main';
+const NS_REL = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
+const XML_HEAD = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\r\n';
+
+// Same fonts, fills, borders and cell formats as the workbook the macro saves.
+const STYLES_XML = `${XML_HEAD}<styleSheet xmlns="${NS_MAIN}"><numFmts count="1"><numFmt numFmtId="164" formatCode="yyyymmdd"/></numFmts><fonts count="2"><font><sz val="11"/><color theme="1"/><name val="Aptos Narrow"/><family val="2"/><scheme val="minor"/></font><font><sz val="11"/><color rgb="FF000000"/><name val="Aptos Narrow"/><family val="2"/><scheme val="minor"/></font></fonts><fills count="4"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill><fill><patternFill patternType="solid"><fgColor rgb="FFFF0000"/></patternFill></fill><fill><patternFill patternType="solid"><fgColor rgb="FFD8D8D8"/></patternFill></fill></fills><borders count="2"><border><left/><right/><top/><bottom/><diagonal/></border><border><left style="thin"><color indexed="64"/></left><right style="thin"><color indexed="64"/></right><top style="thin"><color indexed="64"/></top><bottom style="thin"><color indexed="64"/></bottom><diagonal/></border></borders><cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs><cellXfs count="4"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/><xf numFmtId="0" fontId="1" fillId="2" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="center" vertical="center"/></xf><xf numFmtId="164" fontId="1" fillId="2" borderId="1" xfId="0" applyNumberFormat="1" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="center" vertical="center"/></xf><xf numFmtId="0" fontId="1" fillId="3" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="center" vertical="center"/></xf></cellXfs><cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles><dxfs count="0"/><tableStyles count="0" defaultTableStyle="TableStyleMedium2" defaultPivotStyle="PivotStyleLight16"/></styleSheet>`;
+
+function sheetXml(grid, {widths, selected}) {
+  const strings = grid.strings;
+  let body = '';
+  let lastRow = 1;
+  grid.rows.forEach((cells, offset) => {
+    if (!cells) return;
+    const rowNumber = offset + 1;
+    let xml = '';
+    cells.forEach((cell, column) => {
+      if (!cell || isBlank(cell.value)) return;
+      const style = cell.style ? ` s="${cell.style}"` : '';
+      const ref = `${columnName(column)}${rowNumber}`;
+      if (typeof cell.value === 'number') xml += `<c r="${ref}"${style}><v>${cell.value}</v></c>`;
+      else {
+        const text = String(cell.value);
+        if (!strings.index.has(text)) {
+          strings.index.set(text, strings.list.length);
+          strings.list.push(text);
+        }
+        strings.count += 1;
+        xml += `<c r="${ref}"${style} t="s"><v>${strings.index.get(text)}</v></c>`;
+      }
+    });
+    if (!xml) return;
+    body += `<row r="${rowNumber}" spans="1:16">${xml}</row>`;
+    lastRow = rowNumber;
+  });
+  const cols = widths
+    ? `<cols>${widths.map((width, index) => `<col min="${index + 1}" max="${index + 1}" width="${width}" bestFit="1" customWidth="1"/>`).join('')}</cols>`
+    : '';
+  const dimension = body ? `A1:P${lastRow}` : 'A1';
+  return `${XML_HEAD}<worksheet xmlns="${NS_MAIN}" xmlns:r="${NS_REL}"><dimension ref="${dimension}"/><sheetViews><sheetView${selected ? ' tabSelected="1"' : ''} workbookViewId="0"/></sheetViews><sheetFormatPr defaultRowHeight="15"/>${cols}<sheetData>${body}</sheetData><pageMargins left="0.7" right="0.7" top="0.75" bottom="0.75" header="0.3" footer="0.3"/></worksheet>`;
+}
+
+const headerCells = (rowIndex) => SO_BOM_HEADER[rowIndex].map((value, column) => ({value, style: HEADER_STYLES[column]}));
+const dataCells = (row) => row.map((value) => ({value}));
+
+/**
+ * Lay the vehicles out on the upload sheet.
+ * layout "single" / "merged": header in rows 1-2, data from row 3 (what ZPPC03 expects).
+ * layout "macro-merge": what combine.xlsm produces - first block at row 3, every vehicle with its own
+ *   header and one empty row between vehicles.
+ */
+function soBomSheetRows(blocks, layout = 'merged') {
+  const rows = [];
+  if (layout === 'macro-merge') {
+    let next = 2; // zero-based index of row 3
+    for (const block of blocks) {
+      rows[next] = headerCells(0);
+      rows[next + 1] = headerCells(1);
+      block.forEach((row, offset) => {
+        rows[next + 2 + offset] = dataCells(row);
+      });
+      next += block.length + 3;
+    }
+    return rows;
+  }
+  rows.push(headerCells(0), headerCells(1));
+  for (const block of blocks) for (const row of block) rows.push(dataCells(row));
+  return rows;
+}
+
+const encoder = new TextEncoder();
+
+const CRC_TABLE = (() => {
+  const table = new Uint32Array(256);
+  for (let n = 0; n < 256; n += 1) {
+    let c = n;
+    for (let k = 0; k < 8; k += 1) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+    table[n] = c >>> 0;
+  }
+  return table;
+})();
+
+function crc32(data) {
+  let c = 0xffffffff;
+  for (let index = 0; index < data.length; index += 1) c = CRC_TABLE[(c ^ data[index]) & 0xff] ^ (c >>> 8);
+  return (c ^ 0xffffffff) >>> 0;
+}
+
+/** Minimal ZIP writer (stored entries). entries: [{name, data: Uint8Array | string}] */
+function buildZip(entries, date = new Date()) {
+  const dosTime = (date.getHours() << 11) | (date.getMinutes() << 5) | (date.getSeconds() >> 1);
+  const dosDate = (Math.max(0, date.getFullYear() - 1980) << 9) | ((date.getMonth() + 1) << 5) | date.getDate();
+  const files = entries.map((entry) => {
+    const data = typeof entry.data === 'string' ? encoder.encode(entry.data) : entry.data;
+    return {name: encoder.encode(entry.name), data, crc: crc32(data)};
+  });
+  const size = files.reduce((total, file) => total + 30 + file.name.length + file.data.length + 46 + file.name.length, 22);
+  const out = new Uint8Array(size);
+  const view = new DataView(out.buffer);
+  let offset = 0;
+  const central = [];
+  for (const file of files) {
+    central.push(offset);
+    view.setUint32(offset, 0x04034b50, true);
+    view.setUint16(offset + 4, 20, true);
+    view.setUint16(offset + 6, 0x0800, true); // UTF-8 names
+    view.setUint16(offset + 8, 0, true);
+    view.setUint16(offset + 10, dosTime, true);
+    view.setUint16(offset + 12, dosDate, true);
+    view.setUint32(offset + 14, file.crc, true);
+    view.setUint32(offset + 18, file.data.length, true);
+    view.setUint32(offset + 22, file.data.length, true);
+    view.setUint16(offset + 26, file.name.length, true);
+    view.setUint16(offset + 28, 0, true);
+    out.set(file.name, offset + 30);
+    out.set(file.data, offset + 30 + file.name.length);
+    offset += 30 + file.name.length + file.data.length;
+  }
+  const centralStart = offset;
+  files.forEach((file, index) => {
+    view.setUint32(offset, 0x02014b50, true);
+    view.setUint16(offset + 4, 20, true);
+    view.setUint16(offset + 6, 20, true);
+    view.setUint16(offset + 8, 0x0800, true);
+    view.setUint16(offset + 10, 0, true);
+    view.setUint16(offset + 12, dosTime, true);
+    view.setUint16(offset + 14, dosDate, true);
+    view.setUint32(offset + 16, file.crc, true);
+    view.setUint32(offset + 20, file.data.length, true);
+    view.setUint32(offset + 24, file.data.length, true);
+    view.setUint16(offset + 28, file.name.length, true);
+    view.setUint32(offset + 42, central[index], true);
+    out.set(file.name, offset + 46);
+    offset += 46 + file.name.length;
+  });
+  view.setUint32(offset, 0x06054b50, true);
+  view.setUint16(offset + 8, files.length, true);
+  view.setUint16(offset + 10, files.length, true);
+  view.setUint32(offset + 12, offset - centralStart, true);
+  view.setUint32(offset + 16, centralStart, true);
+  return out;
+}
+
+/**
+ * Write the upload workbook. `blocks` holds the data rows of each vehicle (see soBomDataRows).
+ * "single" and "merged" give the macro's workbook: sheet "SO BOM Template" + empty "Sheet1".
+ * "macro-merge" gives the combine.xlsm workbook: everything on "Sheet1".
+ */
+function buildSoBomWorkbook(blocks, {layout = 'merged', theme = '', creator = 'Dealer Portal', now = new Date()} = {}) {
+  const macroMerge = layout === 'macro-merge';
+  const grid = {rows: soBomSheetRows(blocks, layout), strings: {list: [], index: new Map(), count: 0}};
+  const mainSheet = sheetXml(grid, {widths: macroMerge ? null : COLUMN_WIDTHS, selected: true});
+  const sheets = macroMerge ? [{name: 'Sheet1', xml: mainSheet}] : [
+    {name: 'SO BOM Template', xml: mainSheet},
+    {name: 'Sheet1', xml: sheetXml({rows: [], strings: grid.strings}, {widths: null, selected: false})},
+  ];
+  const strings = grid.strings;
+  const sharedStrings = `${XML_HEAD}<sst xmlns="${NS_MAIN}" count="${strings.count}" uniqueCount="${strings.list.length}">${strings.list
+    .map((text) => `<si><t${/^\s|\s$/.test(text) ? ' xml:space="preserve"' : ''}>${xmlText(text)}</t></si>`)
+    .join('')}</sst>`;
+  const stamp = now.toISOString().replace(/\.\d+Z$/, 'Z');
+  const sheetOverrides = sheets.map((_, index) => `<Override PartName="/xl/worksheets/sheet${index + 1}.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>`).join('');
+  const themeOverride = theme ? '<Override PartName="/xl/theme/theme1.xml" ContentType="application/vnd.openxmlformats-officedocument.theme+xml"/>' : '';
+  const next = sheets.length + 1;
+  const entries = [
+    {name: '[Content_Types].xml', data: `${XML_HEAD}<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>${sheetOverrides}${themeOverride}<Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/><Override PartName="/xl/sharedStrings.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sharedStrings+xml"/><Override PartName="/docProps/core.xml" ContentType="application/vnd.openxmlformats-package.core-properties+xml"/><Override PartName="/docProps/app.xml" ContentType="application/vnd.openxmlformats-officedocument.extended-properties+xml"/></Types>`},
+    {name: '_rels/.rels', data: `${XML_HEAD}<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId3" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/extended-properties" Target="docProps/app.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/package/2006/relationships/metadata/core-properties" Target="docProps/core.xml"/><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>`},
+    {name: 'docProps/app.xml', data: `${XML_HEAD}<Properties xmlns="http://schemas.openxmlformats.org/officeDocument/2006/extended-properties" xmlns:vt="http://schemas.openxmlformats.org/officeDocument/2006/docPropsVTypes"><Application>Microsoft Excel</Application><DocSecurity>0</DocSecurity><ScaleCrop>false</ScaleCrop><HeadingPairs><vt:vector size="2" baseType="variant"><vt:variant><vt:lpstr>Worksheets</vt:lpstr></vt:variant><vt:variant><vt:i4>${sheets.length}</vt:i4></vt:variant></vt:vector></HeadingPairs><TitlesOfParts><vt:vector size="${sheets.length}" baseType="lpstr">${sheets.map((sheet) => `<vt:lpstr>${xmlText(sheet.name)}</vt:lpstr>`).join('')}</vt:vector></TitlesOfParts><LinksUpToDate>false</LinksUpToDate><SharedDoc>false</SharedDoc><HyperlinksChanged>false</HyperlinksChanged><AppVersion>16.0300</AppVersion></Properties>`},
+    {name: 'docProps/core.xml', data: `${XML_HEAD}<cp:coreProperties xmlns:cp="http://schemas.openxmlformats.org/package/2006/metadata/core-properties" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:dcterms="http://purl.org/dc/terms/" xmlns:dcmitype="http://purl.org/dc/dcmitype/" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"><dc:creator>${xmlText(creator)}</dc:creator><cp:lastModifiedBy>${xmlText(creator)}</cp:lastModifiedBy><dcterms:created xsi:type="dcterms:W3CDTF">${stamp}</dcterms:created><dcterms:modified xsi:type="dcterms:W3CDTF">${stamp}</dcterms:modified></cp:coreProperties>`},
+    {name: 'xl/workbook.xml', data: `${XML_HEAD}<workbook xmlns="${NS_MAIN}" xmlns:r="${NS_REL}"><workbookPr defaultThemeVersion="202300"/><bookViews><workbookView xWindow="0" yWindow="0" windowWidth="28800" windowHeight="15720"/></bookViews><sheets>${sheets.map((sheet, index) => `<sheet name="${xmlText(sheet.name)}" sheetId="${index + 1}" r:id="rId${index + 1}"/>`).join('')}</sheets><calcPr calcId="191029"/></workbook>`},
+    {name: 'xl/_rels/workbook.xml.rels', data: `${XML_HEAD}<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${sheets.map((_, index) => `<Relationship Id="rId${index + 1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet${index + 1}.xml"/>`).join('')}${theme ? `<Relationship Id="rId${next + 2}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/theme" Target="theme/theme1.xml"/>` : ''}<Relationship Id="rId${next}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/><Relationship Id="rId${next + 1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/sharedStrings" Target="sharedStrings.xml"/></Relationships>`},
+    ...sheets.map((sheet, index) => ({name: `xl/worksheets/sheet${index + 1}.xml`, data: sheet.xml})),
+    ...(theme ? [{name: 'xl/theme/theme1.xml', data: theme}] : []),
+    {name: 'xl/styles.xml', data: STYLES_XML},
+    {name: 'xl/sharedStrings.xml', data: sharedStrings},
+  ];
+  return buildZip(entries, now);
+}
+
+/** File name the macro gives a single vehicle: "SRC-266337 SO BOM.xlsx". */
+const soBomFileName = (chassis) => `${dashedChassis(chassis)} SO BOM.xlsx`;
+
+// ---------------------------------------------------------------------------
+// Stored configuration -> option codes
+// ---------------------------------------------------------------------------
+
+/**
+ * Read the option codes out of the Commerce configuration mirror
+ * (`/commerce/config/<chassis>`: {productCode, groups: [{g, c: [[option, value, valueId], ...]}]}).
+ * `codes` is null when the mirror still has the old format without value ids.
+ */
+function configurationOptionCodes(config) {
+  const codes = [];
+  let pairs = 0;
+  let withCodeColumn = 0;
+  for (const group of Object.values(config?.groups || {})) {
+    if (!group || typeof group !== 'object') continue;
+    for (const pair of Object.values(group.c || {})) {
+      if (!Array.isArray(pair)) continue;
+      pairs += 1;
+      if (pair.length < 3) continue;
+      withCodeColumn += 1;
+      // an option with several values keeps their codes joined with "; "
+      for (const code of asText(pair[2]).split(';')) {
+        if (code.trim()) codes.push(code.trim());
+      }
+    }
+  }
+  return {productCode: asText(config?.productCode).trim(), pairs, codes: pairs > 0 && withCodeColumn === 0 ? null : codes};
+}
+
+return {SUPER_BOM_FORMAT, SO_BOM_ITEM_NUMBER, SO_BOM_PLANT, SO_BOM_BASE_QUANTITY, OPTION_SHEET, CONSUMABLE_SHEET, CRM_CHANGE_SHEET, DEFAULT_CRM_CHANGES, CHASSIS_PREFIX_SERIES, isNumericLike, normalizeChassis, dashedChassis, seriesFromChassis, isSuspiciousPart, parseSuperBomSheets, excelTextCompare, excelValueCompare, generateSoBom, SO_BOM_HEADER, soBomDate, soBomDataRows, soBomSheetRows, buildZip, buildSoBomWorkbook, soBomFileName, configurationOptionCodes};
+})();
+const SO_BOM_THEME_XML = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n<a:theme xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\" name=\"Office Theme\"><a:themeElements><a:clrScheme name=\"Office\"><a:dk1><a:sysClr val=\"windowText\" lastClr=\"000000\"/></a:dk1><a:lt1><a:sysClr val=\"window\" lastClr=\"FFFFFF\"/></a:lt1><a:dk2><a:srgbClr val=\"0E2841\"/></a:dk2><a:lt2><a:srgbClr val=\"E8E8E8\"/></a:lt2><a:accent1><a:srgbClr val=\"156082\"/></a:accent1><a:accent2><a:srgbClr val=\"E97132\"/></a:accent2><a:accent3><a:srgbClr val=\"196B24\"/></a:accent3><a:accent4><a:srgbClr val=\"0F9ED5\"/></a:accent4><a:accent5><a:srgbClr val=\"A02B93\"/></a:accent5><a:accent6><a:srgbClr val=\"4EA72E\"/></a:accent6><a:hlink><a:srgbClr val=\"467886\"/></a:hlink><a:folHlink><a:srgbClr val=\"96607D\"/></a:folHlink></a:clrScheme><a:fontScheme name=\"Office\"><a:majorFont><a:latin typeface=\"Aptos Display\" panose=\"02110004020202020204\"/><a:ea typeface=\"\"/><a:cs typeface=\"\"/><a:font script=\"Jpan\" typeface=\"游ゴシック Light\"/><a:font script=\"Hang\" typeface=\"맑은 고딕\"/><a:font script=\"Hans\" typeface=\"等线 Light\"/><a:font script=\"Hant\" typeface=\"新細明體\"/><a:font script=\"Arab\" typeface=\"Times New Roman\"/><a:font script=\"Hebr\" typeface=\"Times New Roman\"/><a:font script=\"Thai\" typeface=\"Tahoma\"/><a:font script=\"Ethi\" typeface=\"Nyala\"/><a:font script=\"Beng\" typeface=\"Vrinda\"/><a:font script=\"Gujr\" typeface=\"Shruti\"/><a:font script=\"Khmr\" typeface=\"MoolBoran\"/><a:font script=\"Knda\" typeface=\"Tunga\"/><a:font script=\"Guru\" typeface=\"Raavi\"/><a:font script=\"Cans\" typeface=\"Euphemia\"/><a:font script=\"Cher\" typeface=\"Plantagenet Cherokee\"/><a:font script=\"Yiii\" typeface=\"Microsoft Yi Baiti\"/><a:font script=\"Tibt\" typeface=\"Microsoft Himalaya\"/><a:font script=\"Thaa\" typeface=\"MV Boli\"/><a:font script=\"Deva\" typeface=\"Mangal\"/><a:font script=\"Telu\" typeface=\"Gautami\"/><a:font script=\"Taml\" typeface=\"Latha\"/><a:font script=\"Syrc\" typeface=\"Estrangelo Edessa\"/><a:font script=\"Orya\" typeface=\"Kalinga\"/><a:font script=\"Mlym\" typeface=\"Kartika\"/><a:font script=\"Laoo\" typeface=\"DokChampa\"/><a:font script=\"Sinh\" typeface=\"Iskoola Pota\"/><a:font script=\"Mong\" typeface=\"Mongolian Baiti\"/><a:font script=\"Viet\" typeface=\"Times New Roman\"/><a:font script=\"Uigh\" typeface=\"Microsoft Uighur\"/><a:font script=\"Geor\" typeface=\"Sylfaen\"/><a:font script=\"Armn\" typeface=\"Arial\"/><a:font script=\"Bugi\" typeface=\"Leelawadee UI\"/><a:font script=\"Bopo\" typeface=\"Microsoft JhengHei\"/><a:font script=\"Java\" typeface=\"Javanese Text\"/><a:font script=\"Lisu\" typeface=\"Segoe UI\"/><a:font script=\"Mymr\" typeface=\"Myanmar Text\"/><a:font script=\"Nkoo\" typeface=\"Ebrima\"/><a:font script=\"Olck\" typeface=\"Nirmala UI\"/><a:font script=\"Osma\" typeface=\"Ebrima\"/><a:font script=\"Phag\" typeface=\"Phagspa\"/><a:font script=\"Syrn\" typeface=\"Estrangelo Edessa\"/><a:font script=\"Syrj\" typeface=\"Estrangelo Edessa\"/><a:font script=\"Syre\" typeface=\"Estrangelo Edessa\"/><a:font script=\"Sora\" typeface=\"Nirmala UI\"/><a:font script=\"Tale\" typeface=\"Microsoft Tai Le\"/><a:font script=\"Talu\" typeface=\"Microsoft New Tai Lue\"/><a:font script=\"Tfng\" typeface=\"Ebrima\"/></a:majorFont><a:minorFont><a:latin typeface=\"Aptos Narrow\" panose=\"02110004020202020204\"/><a:ea typeface=\"\"/><a:cs typeface=\"\"/><a:font script=\"Jpan\" typeface=\"游ゴシック\"/><a:font script=\"Hang\" typeface=\"맑은 고딕\"/><a:font script=\"Hans\" typeface=\"等线\"/><a:font script=\"Hant\" typeface=\"新細明體\"/><a:font script=\"Arab\" typeface=\"Arial\"/><a:font script=\"Hebr\" typeface=\"Arial\"/><a:font script=\"Thai\" typeface=\"Tahoma\"/><a:font script=\"Ethi\" typeface=\"Nyala\"/><a:font script=\"Beng\" typeface=\"Vrinda\"/><a:font script=\"Gujr\" typeface=\"Shruti\"/><a:font script=\"Khmr\" typeface=\"DaunPenh\"/><a:font script=\"Knda\" typeface=\"Tunga\"/><a:font script=\"Guru\" typeface=\"Raavi\"/><a:font script=\"Cans\" typeface=\"Euphemia\"/><a:font script=\"Cher\" typeface=\"Plantagenet Cherokee\"/><a:font script=\"Yiii\" typeface=\"Microsoft Yi Baiti\"/><a:font script=\"Tibt\" typeface=\"Microsoft Himalaya\"/><a:font script=\"Thaa\" typeface=\"MV Boli\"/><a:font script=\"Deva\" typeface=\"Mangal\"/><a:font script=\"Telu\" typeface=\"Gautami\"/><a:font script=\"Taml\" typeface=\"Latha\"/><a:font script=\"Syrc\" typeface=\"Estrangelo Edessa\"/><a:font script=\"Orya\" typeface=\"Kalinga\"/><a:font script=\"Mlym\" typeface=\"Kartika\"/><a:font script=\"Laoo\" typeface=\"DokChampa\"/><a:font script=\"Sinh\" typeface=\"Iskoola Pota\"/><a:font script=\"Mong\" typeface=\"Mongolian Baiti\"/><a:font script=\"Viet\" typeface=\"Arial\"/><a:font script=\"Uigh\" typeface=\"Microsoft Uighur\"/><a:font script=\"Geor\" typeface=\"Sylfaen\"/><a:font script=\"Armn\" typeface=\"Arial\"/><a:font script=\"Bugi\" typeface=\"Leelawadee UI\"/><a:font script=\"Bopo\" typeface=\"Microsoft JhengHei\"/><a:font script=\"Java\" typeface=\"Javanese Text\"/><a:font script=\"Lisu\" typeface=\"Segoe UI\"/><a:font script=\"Mymr\" typeface=\"Myanmar Text\"/><a:font script=\"Nkoo\" typeface=\"Ebrima\"/><a:font script=\"Olck\" typeface=\"Nirmala UI\"/><a:font script=\"Osma\" typeface=\"Ebrima\"/><a:font script=\"Phag\" typeface=\"Phagspa\"/><a:font script=\"Syrn\" typeface=\"Estrangelo Edessa\"/><a:font script=\"Syrj\" typeface=\"Estrangelo Edessa\"/><a:font script=\"Syre\" typeface=\"Estrangelo Edessa\"/><a:font script=\"Sora\" typeface=\"Nirmala UI\"/><a:font script=\"Tale\" typeface=\"Microsoft Tai Le\"/><a:font script=\"Talu\" typeface=\"Microsoft New Tai Lue\"/><a:font script=\"Tfng\" typeface=\"Ebrima\"/></a:minorFont></a:fontScheme><a:fmtScheme name=\"Office\"><a:fillStyleLst><a:solidFill><a:schemeClr val=\"phClr\"/></a:solidFill><a:gradFill rotWithShape=\"1\"><a:gsLst><a:gs pos=\"0\"><a:schemeClr val=\"phClr\"><a:lumMod val=\"110000\"/><a:satMod val=\"105000\"/><a:tint val=\"67000\"/></a:schemeClr></a:gs><a:gs pos=\"50000\"><a:schemeClr val=\"phClr\"><a:lumMod val=\"105000\"/><a:satMod val=\"103000\"/><a:tint val=\"73000\"/></a:schemeClr></a:gs><a:gs pos=\"100000\"><a:schemeClr val=\"phClr\"><a:lumMod val=\"105000\"/><a:satMod val=\"109000\"/><a:tint val=\"81000\"/></a:schemeClr></a:gs></a:gsLst><a:lin ang=\"5400000\" scaled=\"0\"/></a:gradFill><a:gradFill rotWithShape=\"1\"><a:gsLst><a:gs pos=\"0\"><a:schemeClr val=\"phClr\"><a:satMod val=\"103000\"/><a:lumMod val=\"102000\"/><a:tint val=\"94000\"/></a:schemeClr></a:gs><a:gs pos=\"50000\"><a:schemeClr val=\"phClr\"><a:satMod val=\"110000\"/><a:lumMod val=\"100000\"/><a:shade val=\"100000\"/></a:schemeClr></a:gs><a:gs pos=\"100000\"><a:schemeClr val=\"phClr\"><a:lumMod val=\"99000\"/><a:satMod val=\"120000\"/><a:shade val=\"78000\"/></a:schemeClr></a:gs></a:gsLst><a:lin ang=\"5400000\" scaled=\"0\"/></a:gradFill></a:fillStyleLst><a:lnStyleLst><a:ln w=\"12700\" cap=\"flat\" cmpd=\"sng\" algn=\"ctr\"><a:solidFill><a:schemeClr val=\"phClr\"/></a:solidFill><a:prstDash val=\"solid\"/><a:miter lim=\"800000\"/></a:ln><a:ln w=\"19050\" cap=\"flat\" cmpd=\"sng\" algn=\"ctr\"><a:solidFill><a:schemeClr val=\"phClr\"/></a:solidFill><a:prstDash val=\"solid\"/><a:miter lim=\"800000\"/></a:ln><a:ln w=\"25400\" cap=\"flat\" cmpd=\"sng\" algn=\"ctr\"><a:solidFill><a:schemeClr val=\"phClr\"/></a:solidFill><a:prstDash val=\"solid\"/><a:miter lim=\"800000\"/></a:ln></a:lnStyleLst><a:effectStyleLst><a:effectStyle><a:effectLst/></a:effectStyle><a:effectStyle><a:effectLst/></a:effectStyle><a:effectStyle><a:effectLst><a:outerShdw blurRad=\"57150\" dist=\"19050\" dir=\"5400000\" algn=\"ctr\" rotWithShape=\"0\"><a:srgbClr val=\"000000\"><a:alpha val=\"63000\"/></a:srgbClr></a:outerShdw></a:effectLst></a:effectStyle></a:effectStyleLst><a:bgFillStyleLst><a:solidFill><a:schemeClr val=\"phClr\"/></a:solidFill><a:solidFill><a:schemeClr val=\"phClr\"><a:tint val=\"95000\"/><a:satMod val=\"170000\"/></a:schemeClr></a:solidFill><a:gradFill rotWithShape=\"1\"><a:gsLst><a:gs pos=\"0\"><a:schemeClr val=\"phClr\"><a:tint val=\"93000\"/><a:satMod val=\"150000\"/><a:shade val=\"98000\"/><a:lumMod val=\"102000\"/></a:schemeClr></a:gs><a:gs pos=\"50000\"><a:schemeClr val=\"phClr\"><a:tint val=\"98000\"/><a:satMod val=\"130000\"/><a:shade val=\"90000\"/><a:lumMod val=\"103000\"/></a:schemeClr></a:gs><a:gs pos=\"100000\"><a:schemeClr val=\"phClr\"><a:shade val=\"63000\"/><a:satMod val=\"120000\"/></a:schemeClr></a:gs></a:gsLst><a:lin ang=\"5400000\" scaled=\"0\"/></a:gradFill></a:bgFillStyleLst></a:fmtScheme></a:themeElements><a:objectDefaults><a:lnDef><a:spPr/><a:bodyPr/><a:lstStyle/><a:style><a:lnRef idx=\"2\"><a:schemeClr val=\"accent1\"/></a:lnRef><a:fillRef idx=\"0\"><a:schemeClr val=\"accent1\"/></a:fillRef><a:effectRef idx=\"1\"><a:schemeClr val=\"accent1\"/></a:effectRef><a:fontRef idx=\"minor\"><a:schemeClr val=\"tx1\"/></a:fontRef></a:style></a:lnDef></a:objectDefaults><a:extraClrSchemeLst/><a:extLst><a:ext uri=\"{05A4C25C-085E-4340-85A3-A5531E510DB2}\"><thm15:themeFamily xmlns:thm15=\"http://schemas.microsoft.com/office/thememl/2012/main\" name=\"Office Theme\" id=\"{2E142A2C-CD16-42D6-873A-C26D2A0506FA}\" vid=\"{1BDDFF52-6CD6-40A5-AB3C-68EB2F1E4D0A}\"/></a:ext></a:extLst></a:theme>";
+</script>
 
 <script>
 /* ======================== settings ========================
@@ -274,6 +1020,115 @@ const EN = {
   "{n} 台在用且有配置的车 · {k} 种取值": "{n} active vehicles with options · {k} values",
   "各车型的选择（前 12 个车型）": "Choice by model (top 12 models)",
   "订单号": "Order", "无数据": "No data", "新增": "New", "修改": "Changed", "消失": "Removed", "变化字段": "Changed fields",
+  /* SO BOM page */
+  "SAP 的审批和 BOM 状态还没接进来：要在公司电脑上运行 sap_orders_sync.py（SAP 在公司内网，Render 连不到）。现在列的是 Commerce 里有 ERP 订单号的在用车辆，生成时订单号按采购单的 ERP 号取。": "SAP approval and BOM status is not connected yet: run sap_orders_sync.py on a company PC (SAP is on the internal network, Render cannot reach it). The list shows active Commerce vehicles that have an ERP order number; when generating, the order number is the ERP number of the purchase order.",
+  "SAP 数据是 {t} 的，可能不是最新。请检查公司电脑上的 sap_orders_sync.py 有没有在跑。": "SAP data is from {t} and may be out of date. Check that sap_orders_sync.py is still running on the company PC.",
+  "Commerce 同步脚本还没更新：配置里没有选项代码，暂时生成不了 BOM。更新 commerce_sync.py 并跑一次同步就好了。": "The Commerce sync has not been updated yet: configurations carry no option codes, so no BOM can be generated. Update commerce_sync.py and run the sync once.",
+  "读不到 SAP 订单数据：Firebase 数据库规则不允许读取 commerce/sap。现在列的是 Commerce 里有 ERP 订单号的在用车辆。": "Cannot read the SAP order data: the Firebase database rules do not allow reading commerce/sap. The list shows active Commerce vehicles that have an ERP order number.",
+  "ERP 订单号（参考）": "ERP order (for reference)",
+  "还没发货的工厂订单": "Factory orders not shipped yet",
+  "SAP 数据时间 {t}": "SAP data as of {t}",
+  "待审批": "Waiting for approval",
+  "SAP 状态还停在 SO Creation": "SAP status still at SO Creation",
+  "已批准 · 没有 SO BOM": "Approved · no SO BOM",
+  "审批走完了，SAP 里还查不到 BOM": "Approval done, no BOM in SAP yet",
+  "公司间订单 · 没有 SO BOM": "Intercompany · no SO BOM",
+  "卖给自己公司的订单，SAP 没给它挂审批": "Orders to our own companies; SAP has no approval step for them",
+  "没有 SO BOM": "No SO BOM",
+  "已批准": "Approved",
+  "公司间": "Intercompany",
+  "已有 SO BOM": "Has SO BOM",
+  "还没有载入 SuperBOM。选现在在用的 CRM_BOM Excel 就行；文件只留在这台电脑的浏览器里，不会传到任何地方。": "No SuperBOM loaded yet. Pick the CRM_BOM Excel that is in use now; the file stays in this browser on this computer and is not sent anywhere.",
+  "选择 CRM_BOM Excel": "Choose CRM_BOM Excel",
+  "载入于 {t}": "loaded {t}",
+  "{a} 个选项代码，{b} 个车型，{c} 个耗材": "{a} option codes, {b} models, {c} consumables",
+  "这份 SuperBOM 是 {n} 天前载入的。如果 CRM_BOM 更新过，请换成新的。": "This SuperBOM was loaded {n} days ago. If CRM_BOM has changed since, load the new one.",
+  "这份 SuperBOM 里有 {n} 处需要改": "{n} cells in this SuperBOM need fixing",
+  "换一份 SuperBOM": "Load another SuperBOM",
+  "读取中…": "Reading…",
+  "SuperBOM 已载入，但浏览器不让保存，下次打开页面要重新选一次。": "SuperBOM loaded, but the browser would not store it - pick it again next time.",
+  "这个文件读不了：": "Cannot read this file: ",
+  "它不是 SuperBOM（CRM_BOM）的 Excel，里面没有 CRM Option BOM、Consumable BOM 和各车型的 Base BOM。": "it is not a SuperBOM (CRM_BOM) workbook - CRM Option BOM, Consumable BOM and the Base BOM sheets are missing.",
+  "财务已批，待 PMC": "FI approved, PMC pending",
+  "不走审批": "No approval step",
+  "有": "Yes",
+  "{n} 行": "{n} rows",
+  "没有": "None",
+  "Commerce 里没有这台车的配置": "No configuration for this vehicle in Commerce",
+  "这台车在 SAP 里有不止一张还没发货的订单": "This vehicle has more than one unshipped order in SAP",
+  "<b>{n}</b> 行 · 已勾选 <b>{m}</b> 台": "<b>{n}</b> rows · <b>{m}</b> ticked",
+  "只显示前 {n} 行，用搜索缩小范围": "showing the first {n} rows - narrow it with the search",
+  "没找到：{x}": "not found: {x}",
+  "SO_BOM_订单状态": "SO_BOM_order_status",
+  "其他阶段里有 {n} 条，点这里看全部": "{n} in other stages - click to show all",
+  "其他阶段里还有 {n} 条": "{n} more in other stages",
+  "Commerce 里找不到这台车，所以没有配置。": "This vehicle is not in Commerce, so there is no configuration.",
+  "Commerce 的采购单对应的是另一张 SAP 订单 {x}。现在用的是 SAP 列表里的 {y}，请确认。": "The Commerce purchase order points to another SAP order ({x}). The SAP list's {y} is used - please check.",
+  "这台车在 SAP 里有不止一张还没发货的订单，确认 BOM 要传到哪一张。": "This vehicle has more than one unshipped order in SAP - check which one the BOM belongs to.",
+  "SAP 里这张订单已经有 BOM 了（{b}，{d}）。": "This order already has a BOM in SAP ({b}, {d}).",
+  "Commerce 的采购单还没有 ERP 订单号，不知道 BOM 要传到哪张 SAP 订单。": "The Commerce purchase order has no ERP order number yet, so the SAP order for the BOM is unknown.",
+  "“{x}” 不像 SAP 的销售订单号，请确认。": "“{x}” does not look like an SAP sales order number - please check.",
+  "读取配置失败（网络问题），请再试一次。": "Could not read the configuration (network) - try again.",
+  "Commerce 里没有这台车的配置。": "No configuration for this vehicle in Commerce.",
+  "这台车的配置里还没有选项代码：Commerce 同步脚本要先更新并跑一次。": "The configuration has no option codes yet: update the Commerce sync and run it once.",
+  "SAP 订单上的车辆物料是 {a}，Commerce 配置的是 {b}。按 SAP 的 {a} 生成，请确认。": "The SAP order has vehicle material {a}, the Commerce configuration {b}. Generated for SAP's {a} - please check.",
+  "SuperBOM 里找不到这个车型的标准 BOM（{x}）。": "No standard BOM for this model in the SuperBOM ({x}).",
+  "SuperBOM 里没有选项 {x}。": "Option {x} is not in the SuperBOM.",
+  "按 CRM Change 规则，把选项 {a} 换成了 {b}。": "CRM Change rule applied: option {a} replaced by {b}.",
+  "零件号 “{p}”（{d}）不是正常的 SAP 零件号，SAP 会拒绝这一行，请改 SuperBOM。": "Part number “{p}” ({d}) is not a valid SAP part number - SAP will reject the row; fix the SuperBOM.",
+  "检查中 {d}/{n}…": "Checking {d}/{n}…",
+  "检查并生成（已勾选 {n} 台）": "Check and generate ({n} ticked)",
+  "先在第 1 步载入 SuperBOM。": "Load the SuperBOM in step 1 first.",
+  "先在第 2 步勾选车辆。": "Tick vehicles in step 2 first.",
+  "结果和 CRMBOM 宏一样：车型标准 BOM + 每个已选选项的零件 + 耗材。上传后 SAP 报什么问题，还是人工处理。": "Same result as the CRMBOM macro: base BOM of the model + parts of every selected option + consumables. What SAP reports after the upload is still handled by hand.",
+  "{n} 台可以导出": "{n} ready to export",
+  "，{n} 台有问题（不会导出）": ", {n} with a problem (not exported)",
+  "下载合并 Excel（{n} 台）": "Download merged Excel ({n})",
+  "下载每台车单独的 Excel": "Download one Excel per vehicle",
+  "合并文件做成和 combine.xlsm 一样（每台车都带表头，中间有空行）": "Merge exactly like combine.xlsm (header repeated per vehicle, empty rows in between)",
+  "文件里的“创建日期”填今天：{d}。“工位”一列的 X 照宏的规则保留。": "Creation date in the file = today: {d}. The X in the station column is kept as the macro sets it.",
+  "一次最多生成 {n} 台，现在勾选了 {m} 台。": "At most {n} vehicles per run; {m} are ticked.",
+  "重新读取 SAP 订单状态": "Read the SAP order status again",
+  "刷新": "Refresh",
+  "点一下看这台车的 BOM 明细": "Click to see this vehicle's BOM lines",
+  "可以导出": "Ready",
+  "不导出": "Not exported",
+  "和 {x} 用了同一个销售订单号，请检查。": "Same sales order number as {x} - please check.",
+  "组件物料号": "Component",
+  "组件物料描述": "Description",
+  "数量": "Qty",
+  "工位": "Station",
+  "SuperBOM（CRM_BOM Excel）": "SuperBOM (CRM_BOM Excel)",
+  "勾选要做 BOM 的车": "Tick the vehicles that need a BOM",
+  "搜车架号 / 订单号 / 车型 / 客户；也可以一次粘贴多个车架号或订单号": "Search chassis / order / model / customer; or paste several chassis or order numbers at once",
+  "勾选列表里的全部": "Tick all listed",
+  "清空勾选": "Untick all",
+  "只看已勾选": "Ticked only",
+  "导出列表 Excel": "Export list to Excel",
+  "生成 SO BOM（给 SAP ZPPC03 上传用的 Excel）": "Generate SO BOM (upload file for SAP ZPPC03)",
+  "SAP 订单号": "SAP order",
+  "订单类型": "Order type",
+  "建单日期": "Created",
+  "审批": "Approval",
+  "SAP 里的 BOM": "BOM in SAP",
+  "配置": "Options",
+  "这台电脑的生成记录": "Generated on this computer",
+  "ERP 订单号": "ERP order",
+  "分销": "Indirect",
+  "直销": "Direct",
+  "车型 / 物料": "Model / material",
+  "BOM 行数": "BOM rows",
+  "结果": "Result",
+  "车辆物料号": "Vehicle material",
+  "客户参考": "Customer reference",
+  "阶段": "Stage",
+  "审批状态（SAP）": "Approval status (SAP)",
+  "批准日期": "Approved on",
+  "批准人": "Approved by",
+  "SO BOM 号": "SO BOM no.",
+  "BOM 建立日期": "BOM created",
+  "未过账的交货单": "Unposted delivery",
+  "Commerce 有配置": "Options in Commerce",
 };
 const L = (zh, vars) => { let s = LANG === "en" ? (EN[zh] ?? zh) : zh; if (vars) for (const k in vars) s = s.split("{" + k + "}").join(vars[k]); return s; };
 function applyStatic() {
@@ -353,6 +1208,7 @@ function renderAll() {
   if (STATS && curChar) selectChar(curChar);
   if (RUNS && $("#v-changes").classList.contains("on")) loadChanges();
   if (openKey && $("#drawer").classList.contains("on")) openVehicle(openKey);
+  if (BOM.loaded) renderBom(); else if ($("#v-bom").classList.contains("on")) loadBom();
 }
 $("#langSeg").onclick = e => {
   const l = e.target.dataset.l; if (!l || l === LANG) return;
@@ -366,6 +1222,7 @@ function go(v) {
   document.querySelectorAll(".view").forEach(s => s.classList.toggle("on", s.id === "v-" + v));
   if (v === "cfg") loadCfgStats();
   if (v === "changes") loadChanges();
+  if (v === "bom") loadBom();
   history.replaceState(null, "", "#" + v);
 }
 $("#tabs").onclick = e => { if (e.target.dataset.v) go(e.target.dataset.v); };
@@ -732,8 +1589,331 @@ async function loadChanges() {
   } catch (e) { el.innerHTML = `<div class="empty">${L("读取失败：{e}", {e: esc(e.message)})}</div>`; }
 }
 
+/* ---------------- SO BOM ----------------
+   Picks factory sales orders, builds their SO BOM with SoBom (same logic as the CRMBOM macro) and writes the upload
+   file for SAP transaction ZPPC03.
+   Data: sap (written by sap_orders_sync.py on a company PC: orders not goods-issued, approval, BOM yes/no),
+         vehicles/<key> and config/<key> (written by commerce_sync.py).
+   The SuperBOM workbook is chosen by the user and kept in this browser only (localStorage).                      */
+const BOM = {loaded: false, sap: null, sapErr: "", rows: [], view: [], seg: "todo", sel: new Set(), onlySel: false, missing: [], elsewhere: 0,
+  superBom: null, superInfo: null, outcomes: null, busy: false, progress: 0, macro: false, open: new Set()};
+const LS_SUPER = "commerceSuperBom", LS_DONE = "commerceSoBomDone", BOM_MAX_ROWS = 300;
+const normCh = s => String(s || "").trim().toUpperCase().replace(/[\s-]+/g, "");
+const lsGet = k => { try { return JSON.parse(localStorage.getItem(k) || "null"); } catch (e) { return null; } };
+const lsSet = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); return true; } catch (e) { return false; } };
+// always the current data for a BOM, never a copy this page read earlier
+const getFresh = path => fetch(url(path), {cache: "no-store"}).then(r => { if (r.status === 404) return null; if (!r.ok) throw new Error(`${r.status} — ${path}`); return r.json(); });
+const pad10 = s => { s = String(s == null ? "" : s).trim(); return /^\d{1,9}$/.test(s) ? s.padStart(10, "0") : s; };
+const BOM_STAGE = {wait: "待审批", okNoBom: "已批准 · 没有 SO BOM", icNoBom: "公司间订单 · 没有 SO BOM", hasBom: "已有 SO BOM"};
+
+async function loadBom(again) {
+  if (!META) return;
+  if (!BOM.loaded || again) {
+    if (!BOM.loaded) {
+      const saved = lsGet(LS_SUPER);
+      if (saved && saved.superBom && saved.superBom.format === 1) { BOM.superBom = saved.superBom; BOM.superInfo = {fileName: saved.fileName, at: saved.at}; }
+    }
+    BOM.loaded = true; BOM.sapErr = "";
+    try { BOM.sap = await getFresh("sap"); } catch (e) { BOM.sap = null; BOM.sapErr = e.message; }
+    if (BOM.sap && !BOM.sap.rows) BOM.sap = null;
+    buildBomRows();
+    const ids = new Set(BOM.rows.map(r => r.id));
+    [...BOM.sel].forEach(id => { if (!ids.has(id)) BOM.sel.delete(id); });   // orders that left the list (shipped, cancelled)
+    BOM.outcomes = null; BOM.open.clear();
+  }
+  renderBom();
+}
+
+function buildBomRows() {
+  const byCh = new Map();
+  ROWS.forEach(r => { if (r.chassis) byCh.set(normCh(r.chassis), r); });
+  if (BOM.sap) {
+    const F = BOM.sap.fields || [], list = Array.isArray(BOM.sap.rows) ? BOM.sap.rows : Object.values(BOM.sap.rows), seen = new Map();
+    BOM.rows = list.filter(Boolean).map(a => {
+      const o = {}; F.forEach((f, i) => o[f] = a[i] ?? "");
+      const c = byCh.get(normCh(o.chassis)) || null, waiting = o.appr === "E0001" || o.appr === "E0002";
+      seen.set(normCh(o.chassis), (seen.get(normCh(o.chassis)) || 0) + 1);
+      return {id: String(o.so), src: "sap", so: String(o.so), chassis: o.chassis, model: o.model, matnr: o.matnr, who: o.customer, ref: o.ref, created: o.created, type: o.type,
+        appr: o.appr, apprOn: o.apprOn, apprBy: o.apprBy, bom: o.bom, bomOn: o.bomOn, bomItems: o.bomItems, deliv: o.deliv,
+        stage: o.bom ? "hasBom" : waiting ? "wait" : o.appr ? "okNoBom" : "icNoBom", key: c ? c.key : null, hasCfg: !!(c && c.hasConfig)};
+    });
+    BOM.rows.forEach(r => { r.twin = seen.get(normCh(r.chassis)) > 1; });
+  } else {
+    BOM.rows = ROWS.filter(r => r.active && r.chassis && r.erp).sort((a, b) => String(b.firstPlaced || "").localeCompare(String(a.firstPlaced || "")))
+      .map(r => ({id: r.key, src: "commerce", so: r.erp, chassis: r.chassis, model: r.model || r.productCode || "", matnr: "", who: r.dealer || "", ref: "", created: fmtD(r.firstPlaced), type: "",
+        stage: "commerce", key: r.key, hasCfg: !!r.hasConfig}));
+  }
+}
+
+function bomFiltered() {
+  const raw = $("#bomQ").value.trim(), tokens = raw ? raw.split(/[\s,;，；]+/).filter(Boolean) : [];
+  const isId = t => /^[A-Za-z]{2,4}-?\d{5,6}$/.test(t) || /^\d{7,10}$/.test(t);
+  const listMode = tokens.length >= 1 && tokens.every(isId);   // chassis / order numbers (one, or many pasted at once): looked up in every stage
+  BOM.missing = []; BOM.elsewhere = 0;
+  const inSeg = r => !BOM.sap || BOM.seg === "all" || (BOM.seg === "todo" ? r.stage !== "hasBom" : r.stage === BOM.seg);
+  let rows = BOM.rows;
+  if (BOM.onlySel) rows = rows.filter(r => BOM.sel.has(r.id));
+  else if (!listMode && !tokens.length) rows = rows.filter(inSeg);
+  if (listMode) {
+    const want = new Set(tokens.map(t => /^\d+$/.test(t) ? pad10(t) : normCh(t))), hit = new Set();
+    rows = rows.filter(r => { const a = normCh(r.chassis), b = pad10(r.so); if (want.has(a)) { hit.add(a); return true; } if (want.has(b)) { hit.add(b); return true; } return false; });
+    BOM.missing = [...want].filter(t => !hit.has(t));
+  } else if (tokens.length) {
+    const words = tokens.map(t => t.toLowerCase());
+    const all = rows.filter(r => { const hay = [r.chassis, r.so, r.model, r.who, r.ref, r.matnr].join(" ").toLowerCase(); return words.every(w => hay.includes(w)); });
+    rows = BOM.onlySel ? all : all.filter(inSeg);
+    BOM.elsewhere = all.length - rows.length;   // matches hidden by the stage filter
+  }
+  return rows;
+}
+
+function renderBom() {
+  const note = [], sapT = BOM.sap && BOM.sap.meta ? parseD(BOM.sap.meta.at) : null;
+  if (!BOM.sap) note.push(/^40[13]\b/.test(BOM.sapErr) ? L("读不到 SAP 订单数据：Firebase 数据库规则不允许读取 commerce/sap。现在列的是 Commerce 里有 ERP 订单号的在用车辆。")
+    : L("SAP 的审批和 BOM 状态还没接进来：要在公司电脑上运行 sap_orders_sync.py（SAP 在公司内网，Render 连不到）。现在列的是 Commerce 里有 ERP 订单号的在用车辆，生成时订单号按采购单的 ERP 号取。") + (BOM.sapErr ? " (" + BOM.sapErr + ")" : ""));
+  else if (sapT && Date.now() - sapT > 26 * 36e5) note.push(L("SAP 数据是 {t} 的，可能不是最新。请检查公司电脑上的 sap_orders_sync.py 有没有在跑。", {t: fmtDT(BOM.sap.meta.at)}));
+  if (META && !META.withOptionCodes) note.push(L("Commerce 同步脚本还没更新：配置里没有选项代码，暂时生成不了 BOM。更新 commerce_sync.py 并跑一次同步就好了。"));
+  $("#bomNote").style.display = note.length ? "block" : "none";
+  $("#bomNote").innerHTML = note.map(esc).join("<br>");
+
+  // numbers
+  const n = s => BOM.rows.filter(r => r.stage === s).length;
+  $("#bomKpis").style.display = BOM.sap ? "" : "none";
+  if (BOM.sap) {
+    const kp = [["all", L("还没发货的工厂订单"), BOM.rows.length, L("SAP 数据时间 {t}", {t: sapT ? fmtDT(BOM.sap.meta.at) : "—"})],
+      ["wait", L("待审批"), n("wait"), L("SAP 状态还停在 SO Creation")],
+      ["okNoBom", L("已批准 · 没有 SO BOM"), n("okNoBom"), L("审批走完了，SAP 里还查不到 BOM")],
+      ["icNoBom", L("公司间订单 · 没有 SO BOM"), n("icNoBom"), L("卖给自己公司的订单，SAP 没给它挂审批")]];
+    $("#bomKpis").innerHTML = kp.map(([k, l, v, s]) => `<div class="card kpi pick ${BOM.seg === k && !BOM.onlySel ? "on" : ""}" data-s="${k}"><div class="l">${l}</div><div class="v">${fmtN(v)}</div><div class="s">${s}</div></div>`).join("");
+    const segs = [["todo", L("没有 SO BOM"), BOM.rows.length - n("hasBom")], ["wait", L("待审批"), n("wait")], ["okNoBom", L("已批准"), n("okNoBom")],
+      ["icNoBom", L("公司间"), n("icNoBom")], ["hasBom", L("已有 SO BOM"), n("hasBom")], ["all", L("全部"), BOM.rows.length]];
+    $("#bomSeg").innerHTML = segs.map(([k, l, c]) => `<button data-s="${k}" class="${BOM.seg === k ? "on" : ""}">${l} ${fmtN(c)}</button>`).join("");
+  } else $("#bomSeg").innerHTML = "";
+  $("#bomOnlySel").checked = BOM.onlySel;
+  renderBomSuper(); renderBomTable(); renderBomRun();
+}
+
+/* ---- step 1: SuperBOM ---- */
+function superWarnText(w) {
+  if (LANG === "en") return w;
+  let m = /^(.*) row (\d+): part number "(.*)" is not a clean SAP part number\.$/.exec(w);
+  if (m) return `${m[1]} 第 ${m[2]} 行：零件号 "${m[3]}" 不是正常的 SAP 零件号（占位符，或者前后多了空格）`;
+  m = /^(.*) row (\d+)(?:, (.*))?: quantity "(.*)" is not a number\.$/.exec(w);
+  if (m) return `${m[1]} 第 ${m[2]} 行${m[3] ? "（" + m[3] + "）" : ""}：数量 "${m[4]}" 不是数字`;
+  m = /^(.*) row (\d+): quantities without a part number were ignored\.$/.exec(w);
+  if (m) return `${m[1]} 第 ${m[2]} 行：有数量但没有零件号，这一行没有用`;
+  return w;
+}
+function renderBomSuper() {
+  const el = $("#bomSuper"), info = BOM.superInfo, sb = BOM.superBom;
+  if (!sb) {
+    el.innerHTML = `<div class="t-mu" style="margin-bottom:10px">${L("还没有载入 SuperBOM。选现在在用的 CRM_BOM Excel 就行；文件只留在这台电脑的浏览器里，不会传到任何地方。")}</div>
+      <button class="btn pri" id="bomPick">${L("选择 CRM_BOM Excel")}</button>`;
+  } else {
+    const days = Math.floor((Date.now() - new Date(info.at)) / 864e5), st = sb.stats || {}, warn = sb.warnings || [];
+    el.innerHTML = `<div><b>${esc(info.fileName)}</b> <span class="t-mu">· ${L("载入于 {t}", {t: fmtDT(info.at)})} · ${L("{a} 个选项代码，{b} 个车型，{c} 个耗材", {a: fmtN(st.optionCodes), b: fmtN(st.models), c: fmtN(st.consumables)})}</span></div>
+      ${days >= 14 ? `<div class="t-am" style="margin-top:6px">${L("这份 SuperBOM 是 {n} 天前载入的。如果 CRM_BOM 更新过，请换成新的。", {n: days})}</div>` : ""}
+      ${warn.length ? `<details class="bom-warn"><summary>${L("这份 SuperBOM 里有 {n} 处需要改", {n: warn.length})}</summary><ul>${warn.map(w => `<li>${esc(superWarnText(w))}</li>`).join("")}</ul></details>` : ""}
+      <button class="btn" id="bomPick" style="margin-top:10px">${L("换一份 SuperBOM")}</button>`;
+  }
+  $("#bomPick").onclick = () => $("#bomFile").click();
+}
+$("#bomFile").onchange = async e => {
+  const file = e.target.files[0]; e.target.value = "";
+  if (!file) return;
+  const btn = $("#bomPick"); btn.disabled = true; btn.textContent = L("读取中…");
+  try {
+    const X = await loadXlsx(), wb = X.read(await file.arrayBuffer(), {type: "array"}), sheets = {};
+    wb.SheetNames.forEach(name => {
+      const ws = wb.Sheets[name];
+      if (!ws || !ws["!ref"]) { sheets[name] = []; return; }
+      const range = X.utils.decode_range(ws["!ref"]); range.s = {r: 0, c: 0};   // keep row/column positions as in Excel
+      sheets[name] = X.utils.sheet_to_json(ws, {header: 1, raw: true, defval: null, blankrows: true, range});
+    });
+    const sb = SoBom.parseSuperBomSheets(sheets, {fileName: file.name});
+    BOM.superBom = sb; BOM.superInfo = {fileName: file.name, at: new Date().toISOString()}; BOM.outcomes = null;
+    if (!lsSet(LS_SUPER, {fileName: file.name, at: BOM.superInfo.at, superBom: sb})) alert(L("SuperBOM 已载入，但浏览器不让保存，下次打开页面要重新选一次。"));
+  } catch (err) {
+    alert(L("这个文件读不了：") + (/not a SuperBOM|Old Standard CRM BOM/.test(err.message) ? L("它不是 SuperBOM（CRM_BOM）的 Excel，里面没有 CRM Option BOM、Consumable BOM 和各车型的 Base BOM。") : err.message));
+  }
+  renderBom();
+};
+
+/* ---- step 2: pick vehicles ---- */
+function renderBomTable() {
+  const rows = bomFiltered(), sapMode = !!BOM.sap, done = lsGet(LS_DONE) || {};
+  BOM.view = rows;
+  const head = sapMode ? ["车架号", "SAP 订单号", "车型", "订单类型", "客户", "建单日期", "审批", "SAP 里的 BOM", "配置", "这台电脑的生成记录"]
+    : ["车架号", "ERP 订单号（参考）", "车型", "经销商", "首张销售单", "配置", "这台电脑的生成记录"];
+  const allOn = rows.length > 0 && rows.every(r => BOM.sel.has(r.id));
+  $("#bomTbl thead").innerHTML = `<tr><th><input type="checkbox" id="bomHead" ${allOn ? "checked" : ""}></th>${head.map(h => `<th style="cursor:default">${L(h)}</th>`).join("")}</tr>`;
+  const appr = r => r.appr === "E0003" ? `<span class="pill p-ok" title="${esc([r.apprOn, r.apprBy].filter(Boolean).join(" · "))}">${L("已批准")}</span>`
+    : r.appr === "E0002" ? `<span class="pill p-am">${L("财务已批，待 PMC")}</span>` : r.appr === "E0001" ? `<span class="pill p-am">${L("待审批")}</span>` : `<span class="pill p-gr">${L("不走审批")}</span>`;
+  const bom = r => r.bom ? `<span class="pill p-in" title="${esc(r.bom)}">${L("有")} · ${esc(r.bomOn)} · ${L("{n} 行", {n: r.bomItems})}</span>` : `<span class="pill p-cx">${L("没有")}</span>`;
+  const cfg = r => r.hasCfg ? `<span class="t-ok">✓</span>` : `<span class="t-red" title="${L("Commerce 里没有这台车的配置")}">${L("没有")}</span>`;
+  const mark = r => { const d = done[normCh(r.chassis)]; return d ? `<span class="t-mu" title="${esc(d.file || "")}">${fmtDT(d.at)} · ${esc(d.so || "")}</span>` : ""; };
+  const typeName = {ZS02: "分销", ZT01: "公司间", ZS01: "直销"};
+  $("#bomTbl tbody").innerHTML = rows.length ? rows.slice(0, BOM_MAX_ROWS).map(r => `<tr data-id="${esc(r.id)}"><td><input type="checkbox" ${BOM.sel.has(r.id) ? "checked" : ""}></td>
+    <td class="mono">${esc(r.chassis)}${r.twin ? ` <span class="pill p-am" title="${L("这台车在 SAP 里有不止一张还没发货的订单")}">×2</span>` : ""}</td><td class="mono">${esc(r.so || "")}</td><td>${esc(r.model)}</td>
+    ${sapMode ? `<td>${esc(r.type)} <span class="t-mu">${L(typeName[r.type] || "")}</span></td>` : ""}
+    <td><span class="ell" style="display:inline-block;max-width:240px;vertical-align:bottom" title="${esc(r.who)}">${esc(r.who)}</span></td><td>${esc(r.created)}</td>
+    ${sapMode ? `<td>${appr(r)}</td><td>${bom(r)}</td>` : ""}<td>${cfg(r)}</td><td>${mark(r)}</td></tr>`).join("")
+    : `<tr style="cursor:default"><td colspan="${head.length + 1}" class="empty">${L("没有符合条件的车")}${BOM.elsewhere ? ` · <a href="#" id="bomElse">${L("其他阶段里有 {n} 条，点这里看全部", {n: BOM.elsewhere})}</a>` : ""}</td></tr>`;
+  $("#bomCount").innerHTML = L("<b>{n}</b> 行 · 已勾选 <b>{m}</b> 台", {n: fmtN(rows.length), m: fmtN(BOM.sel.size)})
+    + (rows.length > BOM_MAX_ROWS ? ` · ${L("只显示前 {n} 行，用搜索缩小范围", {n: BOM_MAX_ROWS})}` : "")
+    + (rows.length && BOM.elsewhere ? ` · <a href="#" id="bomElse">${L("其他阶段里还有 {n} 条", {n: BOM.elsewhere})}</a>` : "")
+    + (BOM.missing.length ? ` · <span class="t-red">${L("没找到：{x}", {x: esc(BOM.missing.slice(0, 8).join(", ")) + (BOM.missing.length > 8 ? "…" : "")})}</span>` : "");
+  if ($("#bomElse")) $("#bomElse").onclick = e => { e.preventDefault(); BOM.seg = "all"; renderBom(); };
+  $("#bomHead").onchange = e => { rows.forEach(r => e.target.checked ? BOM.sel.add(r.id) : BOM.sel.delete(r.id)); bomSelChanged(); };
+}
+function bomSelChanged() { BOM.outcomes = null; BOM.open.clear(); if (!BOM.sel.size) BOM.onlySel = false; renderBom(); }
+$("#bomTbl tbody").onclick = e => {
+  const tr = e.target.closest("tr[data-id]"); if (!tr) return;
+  const id = tr.dataset.id; BOM.sel.has(id) ? BOM.sel.delete(id) : BOM.sel.add(id); bomSelChanged();
+};
+$("#bomAll").onclick = () => { BOM.view.forEach(r => BOM.sel.add(r.id)); bomSelChanged(); };
+$("#bomNone").onclick = () => { BOM.sel.clear(); bomSelChanged(); };
+$("#bomOnlySel").onchange = e => { BOM.onlySel = e.target.checked; renderBom(); };
+$("#bomSeg").onclick = e => { const s = e.target.dataset.s; if (s) { BOM.seg = s; BOM.onlySel = false; renderBom(); } };
+$("#bomKpis").onclick = e => { const k = e.target.closest(".kpi"); if (k) { BOM.seg = k.dataset.s; BOM.onlySel = false; renderBom(); } };
+let bomQTimer;
+$("#bomQ").oninput = () => { clearTimeout(bomQTimer); bomQTimer = setTimeout(renderBomTable, 150); };
+$("#bomQ").addEventListener("paste", e => {   // a column copied from Excel arrives with line breaks: keep the numbers apart
+  const t = (e.clipboardData || window.clipboardData).getData("text");
+  if (!/[\r\n\t]/.test(t)) return;
+  e.preventDefault();
+  const el = e.target, clean = t.replace(/[\r\n\t]+/g, " ").trim();
+  el.value = (el.value.slice(0, el.selectionStart) + clean + el.value.slice(el.selectionEnd)).trim();
+  renderBomTable();
+});
+$("#bomReload").onclick = async e => { e.target.disabled = true; try { await loadBom(true); } finally { e.target.disabled = false; } };
+$("#bomXlsx").onclick = async () => {
+  const rows = BOM.view; if (!rows.length) { alert(L("没有可导出的车")); return; }
+  try {
+    const X = await loadXlsx(), wb = X.utils.book_new(), sap = !!BOM.sap, done = lsGet(LS_DONE) || {};
+    const cols = sap ? [["车架号", r => r.chassis, 12], ["SAP 订单号", r => r.so, 12], ["车型", r => r.model, 20], ["车辆物料号", r => r.matnr, 12], ["订单类型", r => r.type, 9],
+        ["客户", r => r.who, 34], ["客户参考", r => r.ref, 24], ["建单日期", r => r.created, 11], ["阶段", r => L(BOM_STAGE[r.stage]), 26],
+        ["审批状态（SAP）", r => ({E0001: "SO Creation", E0002: "FI Approval", E0003: "PMC Approval"}[r.appr] || ""), 16], ["批准日期", r => r.apprOn, 11], ["批准人", r => r.apprBy, 11],
+        ["SO BOM 号", r => r.bom, 10], ["BOM 建立日期", r => r.bomOn, 12], ["BOM 行数", r => r.bomItems || null, 9], ["未过账的交货单", r => r.deliv, 13],
+        ["Commerce 有配置", r => r.hasCfg ? L("是") : L("否"), 10], ["这台电脑的生成记录", r => (done[normCh(r.chassis)] || {}).at ? fmtDT(done[normCh(r.chassis)].at) : "", 18]]
+      : [["车架号", r => r.chassis, 12], ["ERP 订单号", r => r.so, 12], ["车型", r => r.model, 20], ["经销商", r => r.who, 34], ["首张销售单", r => r.created, 11],
+        ["Commerce 有配置", r => r.hasCfg ? L("是") : L("否"), 10], ["这台电脑的生成记录", r => (done[normCh(r.chassis)] || {}).at ? fmtDT(done[normCh(r.chassis)].at) : "", 18]];
+    X.utils.book_append_sheet(wb, sheetFrom(X, cols.map(c => L(c[0])), rows.map(r => cols.map(c => c[1](r) ?? null)), cols.map(c => c[2]), [], []), L("订单"));
+    X.writeFile(wb, `${L("SO_BOM_订单状态")}_${new Date().toLocaleDateString("en-CA")}.xlsx`, {compression: true});
+  } catch (err) { alert(L("导出失败：") + err.message); }
+};
+
+/* ---- step 3: generate ---- */
+function factoryOrder(orders) {   // the factory sales order in SAP = ERP number of the vehicle's Commerce purchase order
+  const po = (Array.isArray(orders) ? orders : Object.values(orders || {})).filter(o => o && o.type === "PO" && o.erp);
+  const live = po.filter(o => o.status !== "CANCELLED"), pick = (live.length ? live : po).pop();
+  return pick ? pad10(pick.erp) : "";
+}
+async function bomPrepare(row) {
+  const o = {id: row.id, chassis: normCh(row.chassis), so: "", model: row.model, material: row.matnr || "", result: null, problems: [], notes: []};
+  if (!row.key) { o.so = row.src === "sap" ? row.so : ""; o.problems.push(L("Commerce 里找不到这台车，所以没有配置。")); return o; }
+  const [v, cfg] = await Promise.all([getFresh("vehicles/" + row.key).catch(() => undefined), getFresh("config/" + row.key).catch(() => undefined)]);
+  const poOrder = factoryOrder(v && v.orders);
+  if (row.src === "sap") {
+    o.so = pad10(row.so);
+    if (poOrder && poOrder !== o.so) o.notes.push(L("Commerce 的采购单对应的是另一张 SAP 订单 {x}。现在用的是 SAP 列表里的 {y}，请确认。", {x: poOrder, y: o.so}));
+    if (row.twin) o.notes.push(L("这台车在 SAP 里有不止一张还没发货的订单，确认 BOM 要传到哪一张。"));
+    if (row.bom) o.notes.push(L("SAP 里这张订单已经有 BOM 了（{b}，{d}）。", {b: row.bom, d: row.bomOn}));
+  } else {
+    o.so = poOrder;
+    if (!o.so) o.problems.push(L("Commerce 的采购单还没有 ERP 订单号，不知道 BOM 要传到哪张 SAP 订单。"));
+  }
+  if (o.so && !/^\d{10}$/.test(o.so)) o.notes.push(L("“{x}” 不像 SAP 的销售订单号，请确认。", {x: o.so}));
+  if (cfg === undefined) { o.problems.push(L("读取配置失败（网络问题），请再试一次。")); return o; }
+  if (!cfg) { o.problems.push(L("Commerce 里没有这台车的配置。")); return o; }
+  const {productCode, codes} = SoBom.configurationOptionCodes(cfg);
+  if (codes === null) { o.problems.push(L("这台车的配置里还没有选项代码：Commerce 同步脚本要先更新并跑一次。")); return o; }
+  if (row.matnr && productCode && row.matnr !== productCode) o.notes.push(L("SAP 订单上的车辆物料是 {a}，Commerce 配置的是 {b}。按 SAP 的 {a} 生成，请确认。", {a: row.matnr, b: productCode}));
+  const res = SoBom.generateSoBom(BOM.superBom, {materialCode: row.matnr || productCode, optionCodes: codes});
+  o.material = String(res.material ?? row.matnr ?? productCode ?? "");
+  if (res.modelName) o.model = `${res.modelYear} ${res.modelName}`;
+  res.issues.forEach(i => o.problems.push(i.kind === "missing-standard-bom" ? L("SuperBOM 里找不到这个车型的标准 BOM（{x}）。", {x: i.detail})
+    : i.kind === "missing-option-bom" ? L("SuperBOM 里没有选项 {x}。", {x: i.code}) : i.message));
+  res.crmChanges.forEach(c => o.notes.push(L("按 CRM Change 规则，把选项 {a} 换成了 {b}。", {a: c.wrong, b: c.correct})));
+  res.warnings.forEach(w => o.notes.push(w.kind === "suspicious-part" ? L("零件号 “{p}”（{d}）不是正常的 SAP 零件号，SAP 会拒绝这一行，请改 SuperBOM。", {p: w.part, d: w.description}) : w.message));
+  if (res.ok) o.result = res;
+  return o;
+}
+async function bomCheck() {
+  const rows = BOM.rows.filter(r => BOM.sel.has(r.id));
+  if (!BOM.superBom || !rows.length || BOM.busy) return;
+  if (rows.length > BOM_MAX_ROWS) { alert(L("一次最多生成 {n} 台，现在勾选了 {m} 台。", {n: BOM_MAX_ROWS, m: rows.length})); return; }
+  BOM.busy = true; BOM.progress = 0; BOM.outcomes = null; BOM.open.clear(); renderBomRun();
+  const out = new Array(rows.length); let i = 0;
+  const worker = async () => { while (i < rows.length) { const k = i++; out[k] = await bomPrepare(rows[k]).catch(err => ({id: rows[k].id, chassis: normCh(rows[k].chassis), so: "", model: rows[k].model, material: "", result: null, problems: [err.message], notes: []})); BOM.progress++; renderBomRun(); } };
+  await Promise.all(Array.from({length: 8}, worker));
+  BOM.busy = false; BOM.outcomes = out; renderBomRun();
+}
+function bomReady() {
+  const outs = BOM.outcomes || [], owners = new Map();
+  outs.forEach(o => { if (o.result && o.so) owners.set(o.so, [...(owners.get(o.so) || []), o.chassis]); });
+  const shared = new Map([...owners].filter(([, c]) => c.length > 1));   // one sales order for two vehicles can only be a mistake
+  return {shared, ready: outs.filter(o => o.result && o.so && !o.problems.length && !shared.has(o.so))};
+}
+function renderBomRun() {
+  const el = $("#bomRun"), n = BOM.sel.size, outs = BOM.outcomes;
+  let html = `<div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap">
+    <button class="btn pri" id="bomGo" ${!BOM.superBom || !n || BOM.busy ? "disabled" : ""}>${BOM.busy ? L("检查中 {d}/{n}…", {d: BOM.progress, n}) : L("检查并生成（已勾选 {n} 台）", {n})}</button>
+    <span class="t-mu">${!BOM.superBom ? L("先在第 1 步载入 SuperBOM。") : !n ? L("先在第 2 步勾选车辆。") : L("结果和 CRMBOM 宏一样：车型标准 BOM + 每个已选选项的零件 + 耗材。上传后 SAP 报什么问题，还是人工处理。")}</span></div>`;
+  if (outs) {
+    const {shared, ready} = bomReady(), bad = outs.length - ready.length;
+    html += `<div style="margin:14px 0 10px;font-weight:600">${L("{n} 台可以导出", {n: ready.length})}${bad ? `<span class="t-red">${L("，{n} 台有问题（不会导出）", {n: bad})}</span>` : ""}</div>
+      <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-bottom:12px">
+        <button class="btn pri" id="bomMerged" ${ready.length ? "" : "disabled"}>${L("下载合并 Excel（{n} 台）", {n: ready.length})}</button>
+        <button class="btn" id="bomSingles" ${ready.length ? "" : "disabled"}>${L("下载每台车单独的 Excel")}</button>
+        <label class="t-mu" style="display:flex;gap:6px;align-items:center;cursor:pointer"><input type="checkbox" id="bomMacro" ${BOM.macro ? "checked" : ""}>${L("合并文件做成和 combine.xlsm 一样（每台车都带表头，中间有空行）")}</label>
+      </div>
+      <div class="t-mu" style="margin:-4px 0 12px">${L("文件里的“创建日期”填今天：{d}。“工位”一列的 X 照宏的规则保留。", {d: SoBom.soBomDate()})}</div>
+      <div class="tbl-wrap"><table id="bomRes"><thead><tr>${["车架号", "SAP 订单号", "车型 / 物料", "BOM 行数", "结果"].map((h, i) => `<th style="cursor:default" class="${i === 3 ? "num" : ""}">${L(h)}</th>`).join("")}</tr></thead><tbody>
+      ${outs.map(o => {
+        const ok = ready.includes(o), twin = o.so && shared.has(o.so) ? shared.get(o.so).filter(c => c !== o.chassis) : null;
+        return `<tr data-id="${esc(o.id)}" title="${o.result ? L("点一下看这台车的 BOM 明细") : ""}"><td class="mono nw">${esc(o.chassis)}</td><td class="mono nw">${esc(o.so || "—")}</td>
+          <td class="nw">${esc(o.model || "")}${o.material ? ` <span class="t-mu">· ${esc(o.material)}</span>` : ""}</td><td class="num nw">${o.result ? o.result.lines.length : "—"}</td>
+          <td>${ok ? `<span class="pill p-ok">${L("可以导出")}</span>` : `<span class="pill p-cx">${L("不导出")}</span>`}
+            ${twin ? `<div class="t-red">${L("和 {x} 用了同一个销售订单号，请检查。", {x: esc(twin.join(", "))})}</div>` : ""}
+            ${o.problems.map(p => `<div class="t-red">${esc(p)}</div>`).join("")}${o.notes.map(p => `<div class="t-am">${esc(p)}</div>`).join("")}</td></tr>`
+          + (o.result && BOM.open.has(o.id) ? `<tr style="cursor:default"><td colspan="5"><div class="bom-lines"><table><thead><tr><th style="cursor:default">${L("组件物料号")}</th><th style="cursor:default">${L("组件物料描述")}</th><th style="cursor:default" class="num">${L("数量")}</th><th style="cursor:default">${L("工位")}</th></tr></thead><tbody>
+            ${o.result.lines.map(l => `<tr style="cursor:default"><td class="mono">${esc(l.part)}</td><td>${esc(l.description)}</td><td class="num">${esc(l.quantity)}</td><td>${esc(l.station || "")}</td></tr>`).join("")}</tbody></table></div></td></tr>` : "");
+      }).join("")}</tbody></table></div>`;
+  }
+  el.innerHTML = html;
+  $("#bomGo").onclick = bomCheck;
+  if (outs) {
+    $("#bomMerged").onclick = () => bomDownload(true);
+    $("#bomSingles").onclick = () => bomDownload(false);
+    $("#bomMacro").onchange = e => { BOM.macro = e.target.checked; };
+    $("#bomRes tbody").onclick = e => { const tr = e.target.closest("tr[data-id]"); if (!tr) return; const id = tr.dataset.id; BOM.open.has(id) ? BOM.open.delete(id) : BOM.open.add(id); renderBomRun(); };
+  }
+}
+function bomDownload(merged) {
+  const {ready} = bomReady(); if (!ready.length) return;
+  const now = new Date(), p2 = x => String(x).padStart(2, "0"), stamp = `${now.getFullYear()}${p2(now.getMonth() + 1)}${p2(now.getDate())}_${p2(now.getHours())}${p2(now.getMinutes())}`;
+  const day = SoBom.soBomDate(now);   // column F "创建日期": the day the file is made
+  const XT = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", rowsOf = o => SoBom.soBomDataRows(o.so, o.result, day), opt = {theme: SO_BOM_THEME_XML, creator: "Commerce dashboard", now};
+  const save = (bytes, name, type) => { const a = document.createElement("a"); a.href = URL.createObjectURL(new Blob([bytes], {type})); a.download = name; document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 60000); };
+  let nameOf;
+  if (merged) {
+    const name = `SO_BOM_Merged_${stamp}_${ready.length}vans.xlsx`;
+    save(SoBom.buildSoBomWorkbook(ready.map(rowsOf), {...opt, layout: BOM.macro ? "macro-merge" : "merged"}), name, XT); nameOf = () => name;
+  } else {
+    const files = ready.map(o => ({name: SoBom.soBomFileName(o.chassis), data: SoBom.buildSoBomWorkbook([rowsOf(o)], {...opt, layout: "single"})}));
+    if (files.length === 1) save(files[0].data, files[0].name, XT); else save(SoBom.buildZip(files, now), `SO_BOM_${stamp}_${files.length}vans.zip`, "application/zip");
+    nameOf = o => SoBom.soBomFileName(o.chassis);
+  }
+  const done = lsGet(LS_DONE) || {};
+  ready.forEach(o => { done[o.chassis] = {at: now.toISOString(), so: o.so, n: o.result.lines.length, file: nameOf(o)}; });
+  const keys = Object.keys(done);
+  if (keys.length > 4000) keys.sort((a, b) => String(done[a].at).localeCompare(String(done[b].at))).slice(0, keys.length - 3000).forEach(k => delete done[k]);
+  lsSet(LS_DONE, done); renderBomTable();
+}
+
 applyStatic();
-boot().then(() => { const h = location.hash.slice(1); if (["orders", "cfg", "changes"].includes(h)) go(h); });
+boot().then(() => { const h = location.hash.slice(1); if (["orders", "cfg", "changes", "bom"].includes(h)) go(h); });
 </script>
 </body>
 </html>
